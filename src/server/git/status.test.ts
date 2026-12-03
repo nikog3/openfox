@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { getProjectGitStatus } from './status.js'
+import { getProjectGitStatus, clearProjectGitStatusCache } from './status.js'
 import type { GitDiffFile } from '../../shared/protocol.js'
 
 vi.mock('./workspace.js', () => ({
@@ -32,6 +32,7 @@ function diffFile(overrides: Partial<GitDiffFile> = {}): GitDiffFile {
 describe('getProjectGitStatus', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    clearProjectGitStatusCache()
   })
 
   it('returns null when the workdir is not a git repository', async () => {
@@ -82,5 +83,51 @@ describe('getProjectGitStatus', () => {
     vi.mocked(getProjectSync).mockRejectedValue(new Error('git failed'))
     vi.mocked(getGitDiffFiles).mockResolvedValue([])
     await expect(getProjectGitStatus(WORKDIR)).resolves.toBeNull()
+  })
+
+  it('returns the cached status for repeat calls within the TTL', async () => {
+    vi.mocked(isGitRepository).mockResolvedValue(true)
+    vi.mocked(getProjectSync).mockResolvedValue({ branch: 'main', ahead: 0, behind: 0 })
+    vi.mocked(getGitDiffFiles).mockResolvedValue([diffFile()])
+
+    await expect(getProjectGitStatus(WORKDIR)).resolves.toEqual({
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      dirtyFiles: 1,
+    })
+
+    vi.mocked(getGitDiffFiles).mockResolvedValue([diffFile(), diffFile({ path: 'b.ts' })])
+    await expect(getProjectGitStatus(WORKDIR)).resolves.toEqual({
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      dirtyFiles: 1,
+    })
+    expect(getGitDiffFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it('recomputes the status after the TTL expires', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(isGitRepository).mockResolvedValue(true)
+      vi.mocked(getProjectSync).mockResolvedValue({ branch: 'main', ahead: 0, behind: 0 })
+      vi.mocked(getGitDiffFiles).mockResolvedValue([diffFile()])
+
+      await getProjectGitStatus(WORKDIR)
+
+      await vi.advanceTimersByTimeAsync(16_000)
+      vi.mocked(getGitDiffFiles).mockResolvedValue([diffFile(), diffFile({ path: 'b.ts' })])
+
+      await expect(getProjectGitStatus(WORKDIR)).resolves.toEqual({
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        dirtyFiles: 2,
+      })
+      expect(getGitDiffFiles).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

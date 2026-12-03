@@ -15,6 +15,7 @@ export default tseslint.config(
       'debug/**',
       'src/server/lsp/__fixtures__/**',
       'tmp/**',
+      '.openfox/scratch/**',
       'examples/**',
       '.agent-office/**',
       'web/public/**',

@@ -18,11 +18,22 @@ vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
 }))
 
+const realFs = vi.hoisted(() => ({ createReadStream: null as unknown }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = (await importOriginal()) as typeof import('node:fs')
+  realFs.createReadStream = actual.createReadStream
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) }
+})
+
 vi.mock('./env.js', () => ({
   gitSpawnEnv: () => ({}),
 }))
 
 import { spawn } from 'node:child_process'
+import { createReadStream, type ReadStream } from 'node:fs'
+
+const realCreateReadStream = realFs.createReadStream as (path: string, options?: object) => ReadStream
 
 type MockProc = {
   stdout: { on: (event: string, cb: (d: Buffer) => void) => void }
@@ -56,6 +67,8 @@ function mockGitByArgs(handler: (args: string[]) => { stdout?: string; code?: nu
 beforeEach(() => {
   vi.resetAllMocks()
   clearPluginVcsProviders()
+  vi.mocked(createReadStream).mockImplementation(((path: string, options?: object) =>
+    realCreateReadStream(path, options)) as unknown as typeof createReadStream)
 })
 
 describe('getGitDiffFiles', () => {
@@ -172,6 +185,89 @@ describe('getGitDiffFiles', () => {
       const files = await getGitDiffFiles(dir)
 
       expect(files[0]?.additions).toBe(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not count lines for untracked files larger than 1 MB', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      await writeFile(join(dir, 'big.txt'), Buffer.alloc(1024 * 1024 + 1024, 0x61))
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: '?? big.txt\n' }
+        return {}
+      })
+
+      const files = await getGitDiffFiles(dir)
+
+      expect(files).toEqual([
+        {
+          path: 'big.txt',
+          status: 'added',
+          staged: false,
+          unstaged: false,
+          untracked: true,
+          additions: 0,
+          deletions: 0,
+        },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not count lines for untracked files with binary extensions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      await writeFile(join(dir, 'photo.jpg'), 'small file with newlines\nbut binary extension\n')
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: '?? photo.jpg\n' }
+        return {}
+      })
+
+      const files = await getGitDiffFiles(dir)
+
+      expect(files[0]?.additions).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('limits concurrent untracked line counting to 8 streams', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      const names: string[] = []
+      for (let i = 0; i < 24; i++) {
+        const name = `f${i}.txt`
+        await writeFile(join(dir, name), `line ${i}\n`)
+        names.push(name)
+      }
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: names.map((n) => `?? ${n}`).join('\n') + '\n' }
+        return {}
+      })
+
+      let active = 0
+      let maxActive = 0
+      vi.mocked(createReadStream).mockImplementation(((path: string, options?: object) => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        const stream = realCreateReadStream(path, options)
+        stream.on('end', () => {
+          active -= 1
+        })
+        stream.on('error', () => {
+          active -= 1
+        })
+        return stream
+      }) as unknown as typeof createReadStream)
+
+      const files = await getGitDiffFiles(dir)
+
+      expect(files.length).toBe(24)
+      expect(files.every((f) => f.additions === 1)).toBe(true)
+      expect(maxActive).toBeLessThanOrEqual(8)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

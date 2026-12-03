@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { join, extname } from 'node:path'
 import type { GitDiffFile, GitStatusSync } from '../../shared/protocol.js'
 import type { PluginVcsContext } from '../../plugin/index.js'
 import { gitSpawnEnv } from './env.js'
@@ -15,6 +15,95 @@ function toVcsContext(cwd: string, context?: { sessionId?: string; projectId?: s
     ...(context?.sessionId !== undefined ? { sessionId: context.sessionId } : {}),
     ...(context?.projectId !== undefined ? { projectId: context.projectId } : {}),
   }
+}
+
+// Untracked files above this size (or with a binary extension) are not line-counted:
+// scanning multi-MB binary files byte-by-byte dominates git status cost on fresh repos.
+const MAX_COUNT_FILE_BYTES = 1024 * 1024
+const COUNT_LINES_CONCURRENCY = 8
+
+const BINARY_EXTENSIONS = new Set([
+  '.7z',
+  '.a',
+  '.aar',
+  '.apk',
+  '.avi',
+  '.bin',
+  '.bmp',
+  '.bz2',
+  '.class',
+  '.dmg',
+  '.dll',
+  '.doc',
+  '.docx',
+  '.eot',
+  '.exe',
+  '.flac',
+  '.flv',
+  '.gif',
+  '.gz',
+  '.heic',
+  '.heif',
+  '.ico',
+  '.img',
+  '.iso',
+  '.jar',
+  '.jpeg',
+  '.jpg',
+  '.m4a',
+  '.m4v',
+  '.mkv',
+  '.mov',
+  '.mp3',
+  '.mp4',
+  '.mpg',
+  '.mpeg',
+  '.obj',
+  '.o',
+  '.ogg',
+  '.otf',
+  '.pdf',
+  '.png',
+  '.ppt',
+  '.pptx',
+  '.pyc',
+  '.rar',
+  '.so',
+  '.sqlite',
+  '.sqlite3',
+  '.tar',
+  '.tgz',
+  '.tif',
+  '.tiff',
+  '.ttf',
+  '.wasm',
+  '.wav',
+  '.webm',
+  '.webp',
+  '.woff',
+  '.woff2',
+  '.wmv',
+  '.xls',
+  '.xlsx',
+  '.xz',
+  '.zip',
+])
+
+function isCountableFile(absPath: string, size: number): boolean {
+  if (size > MAX_COUNT_FILE_BYTES) return false
+  return !BINARY_EXTENSIONS.has(extname(absPath).toLowerCase())
+}
+
+async function mapWithConcurrency<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items]
+  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    for (;;) {
+      const item = queue.shift()
+      if (item === undefined) return
+      await fn(item)
+    }
+  })
+  await Promise.all(workers)
 }
 
 export function gitOutput(cwd: string, args: string[]): Promise<string> {
@@ -102,6 +191,8 @@ function parseNumstat(output: string): Map<string, { additions: number; deletion
 
 async function countFileLines(absPath: string): Promise<number> {
   try {
+    const st = await stat(absPath)
+    if (!isCountableFile(absPath, st.size)) return 0
     let newlines = 0
     let bytes = 0
     let endsWithNewline = false
@@ -141,12 +232,12 @@ async function nativeGetGitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
     .filter((e): e is { x: string; y: string; path: string } => e !== null && e.path !== '')
 
   const untrackedLines = new Map<string, number>()
-  await Promise.all(
-    entries
-      .filter((e) => e.x === '?' && e.y === '?')
-      .map(async (e) => {
-        untrackedLines.set(e.path, await countFileLines(join(cwd, e.path)))
-      }),
+  await mapWithConcurrency(
+    entries.filter((e) => e.x === '?' && e.y === '?'),
+    COUNT_LINES_CONCURRENCY,
+    async (e) => {
+      untrackedLines.set(e.path, await countFileLines(join(cwd, e.path)))
+    },
   )
 
   const files: GitDiffFile[] = []
