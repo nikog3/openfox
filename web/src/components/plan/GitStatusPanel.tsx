@@ -173,6 +173,7 @@ export function GitStatusPanel() {
           isOpen
           onClose={() => setDiffTarget(null)}
           files={diff.files}
+          sessionId={session?.id}
         />
       )}
     </div>

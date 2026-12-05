@@ -8,6 +8,7 @@ import {
   getGitBranch,
   getGitSyncInfo,
   getGitFileDiff,
+  gitObjectExists,
   restoreGitFile,
   restoreGitAll,
 } from './diff.js'
@@ -315,6 +316,119 @@ describe('getGitDiffFiles', () => {
     }
   })
 
+  it('measures counts against the baseline commit when baseRef is given', async () => {
+    mockGitByArgs((args) => {
+      if (args[0] === 'status') return { stdout: 'M  src/a.ts\n' }
+      if (args[0] === 'diff') return { stdout: '5\t3\tsrc/a.ts\n' }
+      return {}
+    })
+
+    const files = await getGitDiffFiles('/tmp/project', { baseRef: 'abc123' })
+
+    const numstatCalls = vi.mocked(spawn).mock.calls.filter((c) => (c[1] as string[])[0] === 'diff')
+    expect(numstatCalls).toHaveLength(1)
+    expect(numstatCalls[0]?.[1]).toEqual(['diff', '--numstat', 'abc123', '--ignore-submodules=none'])
+    expect(files).toEqual([
+      {
+        path: 'src/a.ts',
+        status: 'modified',
+        staged: true,
+        unstaged: false,
+        untracked: false,
+        additions: 5,
+        deletions: 3,
+      },
+    ])
+  })
+
+  it('surfaces files changed only by commits after the baseline', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      await mkdir(join(dir, 'src'), { recursive: true })
+      await writeFile(join(dir, 'src/committed.ts'), 'line1\nline2\n', 'utf8')
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: '' }
+        if (args[0] === 'diff') return { stdout: '2\t1\tsrc/committed.ts\n' }
+        if (args[0] === 'cat-file') return { code: 0 }
+        return {}
+      })
+
+      const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
+
+      expect(files).toEqual([
+        {
+          path: 'src/committed.ts',
+          status: 'modified',
+          staged: true,
+          unstaged: false,
+          untracked: false,
+          additions: 2,
+          deletions: 1,
+        },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('marks committed-only files missing from disk as deleted', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: '' }
+        if (args[0] === 'diff') return { stdout: '0\t4\tsrc/gone.ts\n' }
+        if (args[0] === 'cat-file') return { code: 0 }
+        return {}
+      })
+
+      const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
+
+      expect(files).toEqual([
+        {
+          path: 'src/gone.ts',
+          status: 'deleted',
+          staged: true,
+          unstaged: false,
+          untracked: false,
+          additions: 0,
+          deletions: 4,
+        },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('marks committed-only files absent from the baseline as added', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      await mkdir(join(dir, 'src'), { recursive: true })
+      await writeFile(join(dir, 'src/fresh.ts'), 'new\n', 'utf8')
+      mockGitByArgs((args) => {
+        if (args[0] === 'status') return { stdout: '' }
+        if (args[0] === 'diff') return { stdout: '1\t0\tsrc/fresh.ts\n' }
+        if (args[0] === 'cat-file') return { code: 1 }
+        return {}
+      })
+
+      const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
+
+      expect(files).toEqual([
+        {
+          path: 'src/fresh.ts',
+          status: 'added',
+          staged: true,
+          unstaged: false,
+          untracked: false,
+          additions: 1,
+          deletions: 0,
+        },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('delegates to plugin VCS provider when matched', async () => {
     const mockProvider: PluginVcsProvider = {
       id: 'custom-vcs',
@@ -439,6 +553,35 @@ describe('getGitFileDiff', () => {
     expect(diffCall?.[1]).toEqual(['diff', '--cached', '--', 'src/a.ts'])
   })
 
+  it('diffs against the baseline commit when baseRef is given', async () => {
+    mockGitByArgs((args) => {
+      if (args[0] === 'cat-file') return { code: 0 }
+      if (args[0] === 'diff') return { stdout: 'diff --git a/src/a.ts b/src/a.ts\n+committed change\n' }
+      return {}
+    })
+
+    const diff = await getGitFileDiff('/tmp/project', 'src/a.ts', true, 'abc123')
+    expect(diff).toBe('diff --git a/src/a.ts b/src/a.ts\n+committed change\n')
+    const diffCall = vi.mocked(spawn).mock.calls.find((c) => (c[1] as string[])[0] === 'diff')
+    expect(diffCall?.[1]).toEqual(['diff', 'abc123', '--', 'src/a.ts'])
+  })
+
+  it('synthesizes an addition-only diff for files absent from the baseline', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
+    try {
+      await writeFile(join(dir, 'fresh.txt'), 'alpha\nbeta\n', 'utf8')
+      mockGitByArgs((args) => {
+        if (args[0] === 'cat-file') return { code: 1 }
+        return {}
+      })
+
+      const diff = await getGitFileDiff(dir, 'fresh.txt', false, 'abc123')
+      expect(diff).toBe('--- /dev/null\n+++ b/fresh.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('synthesizes an addition-only diff for untracked files', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
     try {
@@ -499,6 +642,21 @@ describe('restoreGitFile', () => {
     ])
   })
 
+  it('restores tracked files from a session baseline commit', async () => {
+    const calls: string[][] = []
+    mockGitByArgs((args) => {
+      calls.push(args)
+      return {}
+    })
+
+    await restoreGitFile('/tmp/project', 'src/a.ts', 'abc123')
+
+    expect(calls).toEqual([
+      ['ls-files', '--error-unmatch', '--', 'src/a.ts'],
+      ['restore', '--source=abc123', '--staged', '--worktree', '--', 'src/a.ts'],
+    ])
+  })
+
   it('deletes untracked files with git clean', async () => {
     const calls: string[][] = []
     mockGitByArgs((args) => {
@@ -538,7 +696,7 @@ describe('restoreGitFile', () => {
 })
 
 describe('restoreGitAll', () => {
-  it('resets the working tree hard and cleans untracked files', async () => {
+  it('restores the working tree from HEAD and cleans untracked files', async () => {
     const calls: string[][] = []
     mockGitByArgs((args) => {
       calls.push(args)
@@ -548,26 +706,61 @@ describe('restoreGitAll', () => {
     await restoreGitAll('/tmp/project')
 
     expect(calls).toEqual([
-      ['reset', '--hard', 'HEAD'],
+      ['restore', '--source=HEAD', '--staged', '--worktree', '--', '.'],
       ['clean', '-fd'],
     ])
   })
 
-  it('throws when git reset --hard fails', async () => {
+  it('restores the working tree from a session baseline commit', async () => {
+    const calls: string[][] = []
     mockGitByArgs((args) => {
-      if (args[0] === 'reset') return { code: 1 }
+      calls.push(args)
       return {}
     })
 
-    await expect(restoreGitAll('/tmp/project')).rejects.toThrow('git reset --hard failed')
+    await restoreGitAll('/tmp/project', 'abc123')
+
+    expect(calls).toEqual([
+      ['restore', '--source=abc123', '--staged', '--worktree', '--', '.'],
+      ['clean', '-fd'],
+    ])
   })
 
-  it('throws when git clean fails after a successful reset', async () => {
+  it('throws when git restore fails', async () => {
+    mockGitByArgs((args) => {
+      if (args[0] === 'restore') return { code: 1 }
+      return {}
+    })
+
+    await expect(restoreGitAll('/tmp/project')).rejects.toThrow('git restore failed')
+  })
+
+  it('throws when git clean fails after a successful restore', async () => {
     mockGitByArgs((args) => {
       if (args[0] === 'clean') return { code: 1 }
       return {}
     })
 
     await expect(restoreGitAll('/tmp/project')).rejects.toThrow('git clean failed')
+  })
+})
+
+describe('gitObjectExists', () => {
+  it('resolves true when the ref exists', async () => {
+    mockGitByArgs((args) => {
+      if (args[0] === 'cat-file') return { code: 0 }
+      return {}
+    })
+
+    await expect(gitObjectExists('/tmp/project', 'abc123')).resolves.toBe(true)
+  })
+
+  it('resolves false when the ref is missing', async () => {
+    mockGitByArgs((args) => {
+      if (args[0] === 'cat-file') return { code: 1 }
+      return {}
+    })
+
+    await expect(gitObjectExists('/tmp/project', 'deadbeef')).resolves.toBe(false)
   })
 })

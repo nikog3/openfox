@@ -36,6 +36,7 @@ interface DiffModalProps {
   isOpen: boolean
   onClose: () => void
   files?: GitDiffFile[]
+  sessionId?: string
 }
 
 function extractShikiLines(html: string, count: number): string[] {
@@ -89,7 +90,7 @@ function SidebarFileRow({
   )
 }
 
-export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: DiffModalProps) {
+export function DiffModal({ workdir, path, staged, isOpen, onClose, files, sessionId }: DiffModalProps) {
   const t = useT()
   const [view, setView] = useState<ViewMode>('split')
   const [activeGroup, setActiveGroup] = useState(-1)
@@ -107,7 +108,14 @@ export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: Dif
   const newPaneRef = useRef<HTMLDivElement>(null)
   const paneSyncing = useRef(false)
 
-  const { data, loading, error } = useResourceWhen(isOpen, gitFileDiffResource, workdir, activePath, activeStaged)
+  const { data, loading, error } = useResourceWhen(
+    isOpen,
+    gitFileDiffResource,
+    workdir,
+    activePath,
+    activeStaged,
+    sessionId,
+  )
   const theme = useShikiTheme()
   const diff = data?.diff ?? ''
   const lang = useMemo(() => getLanguageFromPath(activePath), [activePath])
@@ -133,7 +141,7 @@ export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: Dif
       const res = await authFetch('/api/git/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workdir }),
+        body: JSON.stringify({ workdir, ...(sessionId ? { sessionId } : {}) }),
       })
       if (!res.ok) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null
@@ -156,14 +164,14 @@ export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: Dif
       const res = await authFetch('/api/git/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workdir, path: activePath }),
+        body: JSON.stringify({ workdir, path: activePath, ...(sessionId ? { sessionId } : {}) }),
       })
       if (!res.ok) {
         const err = (await res.json().catch(() => null)) as { error?: string } | null
         setResetError(err?.error ?? t({ en: 'Failed to revert file', fr: 'Échec de la réinitialisation du fichier' }))
         return
       }
-      const data = await gitFileDiffResource.refresh(workdir, activePath, activeStaged)
+      const data = await gitFileDiffResource.refresh(workdir, activePath, activeStaged, sessionId)
       if (data === undefined) onClose()
     } catch {
       setResetError(t({ en: 'Failed to revert file', fr: 'Échec de la réinitialisation du fichier' }))
@@ -543,8 +551,8 @@ export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: Dif
         onConfirm={() => void handleRevertConfirm()}
         title={t({ en: 'Revert file?', fr: 'Réinitialiser le fichier ?' })}
         message={t({
-          en: `All changes to ${activePath} will be discarded and the file restored to the last commit. Untracked files will be deleted. This cannot be undone.`,
-          fr: `Toutes les modifications de ${activePath} seront annulées et le fichier restauré à la version du dernier commit. Les fichiers non suivis seront supprimés. Cette action est irréversible.`,
+          en: `All changes to ${activePath} will be discarded and the file restored to ${sessionId ? 'its state at the start of this session' : 'the last commit'}. Untracked files will be deleted. This cannot be undone.`,
+          fr: `Toutes les modifications de ${activePath} seront annulées et le fichier restauré à ${sessionId ? 'son état au début de cette session' : 'la version du dernier commit'}. Les fichiers non suivis seront supprimés. Cette action est irréversible.`,
         })}
         confirmLabel={t({ en: 'Revert', fr: 'Réinitialiser' })}
         confirmVariant="danger"
@@ -556,8 +564,8 @@ export function DiffModal({ workdir, path, staged, isOpen, onClose, files }: Dif
         onConfirm={() => void handleResetConfirm()}
         title={t({ en: 'Reset all changes?', fr: 'Tout réinitialiser ?' })}
         message={t({
-          en: 'All changes in the repository will be discarded: staged and unstaged changes are reset to the last commit, and untracked files are deleted. This cannot be undone.',
-          fr: 'Toutes les modifications du dépôt seront annulées : les changements staged et unstaged sont réinitialisés au dernier commit, et les fichiers non suivis sont supprimés. Cette action est irréversible.',
+          en: `All changes in the repository will be discarded: staged and unstaged changes are reset to ${sessionId ? 'the state at the start of this session' : 'the last commit'}, and untracked files are deleted. This cannot be undone.`,
+          fr: `Toutes les modifications du dépôt seront annulées : les changements staged et unstaged sont réinitialisés à ${sessionId ? "l'état au début de cette session" : 'la version du dernier commit'}, et les fichiers non suivis sont supprimés. Cette action est irréversible.`,
         })}
         confirmLabel={t({ en: 'Reset all', fr: 'Tout réinitialiser' })}
         confirmVariant="danger"

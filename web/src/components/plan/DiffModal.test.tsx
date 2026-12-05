@@ -230,7 +230,12 @@ describe('DiffModal — toolbar', () => {
 
   it('requests the staged view through the staged argument', () => {
     render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={true} isOpen onClose={() => {}} />)
-    expect(mockUseResourceWhen).toHaveBeenCalledWith(true, expect.anything(), '/tmp/proj', 'src/a.ts', true)
+    expect(mockUseResourceWhen).toHaveBeenCalledWith(true, expect.anything(), '/tmp/proj', 'src/a.ts', true, undefined)
+  })
+
+  it('passes the session id to the diff resource', () => {
+    render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={false} isOpen onClose={() => {}} sessionId="s42" />)
+    expect(mockUseResourceWhen).toHaveBeenCalledWith(true, expect.anything(), '/tmp/proj', 'src/a.ts', false, 's42')
   })
 })
 
@@ -265,7 +270,7 @@ describe('DiffModal — file list', () => {
   it('switches the diff to the clicked file with its staged flag', () => {
     render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={true} isOpen onClose={() => {}} files={FILES} />)
     fireEvent.click(screen.getByText('src/b.ts'))
-    expect(mockUseResourceWhen).toHaveBeenCalledWith(true, expect.anything(), '/tmp/proj', 'src/b.ts', false)
+    expect(mockUseResourceWhen).toHaveBeenCalledWith(true, expect.anything(), '/tmp/proj', 'src/b.ts', false, undefined)
   })
 
   it('highlights the active file in the list', () => {
@@ -324,6 +329,29 @@ describe('DiffModal — reset', () => {
     })
   })
 
+  it('includes the session id in the restore body when provided', async () => {
+    const onClose = vi.fn()
+    render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={false} isOpen onClose={onClose} sessionId="s42" />)
+    fireEvent.click(screen.getByLabelText('Reset all changes'))
+    const confirmDialog = screen.getAllByTestId('modal')[1]!
+    fireEvent.click(within(confirmDialog).getByText('Reset all'))
+    await vi.waitFor(() => {
+      expect(mockAuthFetch).toHaveBeenCalledWith(
+        '/api/git/restore',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ workdir: '/tmp/proj', sessionId: 's42' }),
+        }),
+      )
+    })
+  })
+
+  it('names the session start state in the reset dialog when a session is active', () => {
+    render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={false} isOpen onClose={() => {}} sessionId="s42" />)
+    fireEvent.click(screen.getByLabelText('Reset all changes'))
+    expect(screen.getByText(/the state at the start of this session/)).toBeInTheDocument()
+  })
+
   it('shows the server error message when the restore request fails', async () => {
     mockAuthFetch.mockResolvedValue({ ok: false, json: async () => ({ error: 'git clean failed' }) })
     const onClose = vi.fn()
@@ -371,8 +399,36 @@ describe('DiffModal — file revert', () => {
         }),
       )
     })
-    expect(mockRefreshDiff).toHaveBeenCalledWith('/tmp/proj', 'src/a.ts', false)
+    expect(mockRefreshDiff).toHaveBeenCalledWith('/tmp/proj', 'src/a.ts', false, undefined)
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('includes the session id in the revert body when provided', async () => {
+    const onClose = vi.fn()
+    render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={false} isOpen onClose={onClose} sessionId="s42" />)
+    fireEvent.click(screen.getByLabelText('Revert file'))
+    const confirmDialog = screen.getAllByTestId('modal')[1]!
+    fireEvent.click(within(confirmDialog).getByText('Revert'))
+    await vi.waitFor(() => {
+      expect(mockAuthFetch).toHaveBeenCalledWith(
+        '/api/git/restore',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ workdir: '/tmp/proj', path: 'src/a.ts', sessionId: 's42' }),
+        }),
+      )
+    })
+  })
+
+  it('passes the session id to the post-revert diff refresh', async () => {
+    const onClose = vi.fn()
+    render(<DiffModal workdir="/tmp/proj" path="src/a.ts" staged={false} isOpen onClose={onClose} sessionId="s42" />)
+    fireEvent.click(screen.getByLabelText('Revert file'))
+    const confirmDialog = screen.getAllByTestId('modal')[1]!
+    fireEvent.click(within(confirmDialog).getByText('Revert'))
+    await vi.waitFor(() => {
+      expect(mockRefreshDiff).toHaveBeenCalledWith('/tmp/proj', 'src/a.ts', false, 's42')
+    })
   })
 
   it('closes the modal when the post-revert diff refresh fails (untracked file deleted)', async () => {

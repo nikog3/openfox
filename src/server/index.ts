@@ -793,19 +793,29 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
     }
   })
 
-  /** Get the unified diff for a single file (staged=1 → index view) */
+  /**
+   * Get the unified diff for a single file (staged=1 → index view). With a
+   * sessionId, the diff is computed against that session's git baseline so
+   * the changes stay visible after they are committed.
+   */
   app.get('/api/git/diff', async (req, res) => {
     const workdir = typeof req.query['workdir'] === 'string' ? req.query['workdir'] : ''
     const path = typeof req.query['path'] === 'string' ? req.query['path'] : ''
     if (!workdir || !path) return res.status(400).json({ error: 'workdir and path are required' })
     const staged = req.query['staged'] === '1' || req.query['staged'] === 'true'
+    const sessionId = typeof req.query['sessionId'] === 'string' ? req.query['sessionId'] : ''
     const { isGitRepository } = await import('./git/workspace.js')
     if (!(await isGitRepository(workdir))) {
       return res.status(400).json({ error: 'Not a git repository' })
     }
     const { getGitFileDiff } = await import('./git/diff.js')
+    let baseRef: string | undefined
+    if (sessionId) {
+      const { resolveSessionBaseline } = await import('./git/baseline.js')
+      baseRef = await resolveSessionBaseline(workdir, sessionId)
+    }
     try {
-      const diff = await getGitFileDiff(workdir, path, staged)
+      const diff = await getGitFileDiff(workdir, path, staged, baseRef)
       res.json({ diff })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to get file diff'
@@ -817,7 +827,8 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
   })
 
   /**
-   * Restore files to their HEAD state. With a `path` it restores that single
+   * Restore files to their baseline state — the session's git baseline when a
+   * sessionId is given, HEAD otherwise. With a `path` it restores that single
    * file (unstage + discard, or delete untracked); without one it resets the
    * entire working tree (all changes discarded, untracked files deleted).
    */
@@ -825,14 +836,20 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
     const workdir = typeof req.body?.workdir === 'string' ? req.body.workdir : ''
     if (!workdir) return res.status(400).json({ error: 'workdir is required' })
     const path = typeof req.body?.path === 'string' ? req.body.path : ''
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : ''
     const { isGitRepository } = await import('./git/workspace.js')
     if (!(await isGitRepository(workdir))) {
       return res.status(400).json({ error: 'Not a git repository' })
     }
+    let baseRef: string | undefined
+    if (sessionId) {
+      const { resolveSessionBaseline } = await import('./git/baseline.js')
+      baseRef = await resolveSessionBaseline(workdir, sessionId)
+    }
     const { restoreGitAll, restoreGitFile } = await import('./git/diff.js')
     try {
-      if (path) await restoreGitFile(workdir, path)
-      else await restoreGitAll(workdir)
+      if (path) await restoreGitFile(workdir, path, baseRef)
+      else await restoreGitAll(workdir, baseRef)
       void wssExports.refreshGitStatus(workdir)
       res.json({ ok: true })
     } catch (err) {

@@ -108,6 +108,7 @@ export function signalMcpReady(): void {
 
 import { getAuthConfig, isValidToken } from '../auth.js'
 import { getGitBranch, getGitDiffFiles, getGitSyncInfo } from '../git/diff.js'
+import { resolveSessionBaseline } from '../git/baseline.js'
 import {
   parseClientMessage,
   serializeServerMessage,
@@ -132,9 +133,19 @@ function hashContent(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-async function moduleGitDiff(cwd: string): Promise<{ hash: string; files: GitDiffFile[]; sync: GitStatusSync | null }> {
-  const files = await getGitDiffFiles(cwd)
-  const sync = await getGitSyncInfo(cwd)
+type GitStatusSnapshot = { hash: string; files: GitDiffFile[]; sync: GitStatusSync | null }
+
+async function moduleGitStatusFor(workdir: string, sessionId: string | undefined): Promise<GitStatusSnapshot | null> {
+  let baseRef: string | undefined
+  if (sessionId) {
+    baseRef = await resolveSessionBaseline(workdir, sessionId)
+  }
+
+  const files = await getGitDiffFiles(workdir, {
+    ...(sessionId ? { sessionId } : {}),
+    ...(baseRef ? { baseRef } : {}),
+  })
+  const sync = await getGitSyncInfo(workdir)
   const raw = [
     ...files.map((f) => `${f.status}\t${f.path}`),
     sync ? `sync\t${sync.behind}\t${sync.ahead}` : 'sync',
@@ -143,7 +154,32 @@ async function moduleGitDiff(cwd: string): Promise<{ hash: string; files: GitDif
   return { hash, files, sync }
 }
 
-const moduleWorkdirLastHash = new Map<string, string>()
+async function modulePushGitStatus(
+  client: ClientConnection,
+  sendFn: (client: ClientConnection, data: string, seq: number) => void,
+  force = false,
+  cache?: Map<string, GitStatusSnapshot | null>,
+): Promise<void> {
+  const workdir = client.activeWorkdir
+  if (!workdir) return
+  const cacheKey = `${workdir}\u0000${client.activeSessionId ?? ''}`
+  let status: GitStatusSnapshot | null
+  if (cache?.has(cacheKey)) {
+    status = cache.get(cacheKey) ?? null
+  } else {
+    status = await moduleGitStatusFor(workdir, client.activeSessionId ?? undefined)
+    cache?.set(cacheKey, status)
+  }
+  if (!status) return
+  if (!force && status.hash === moduleClientLastHash.get(client)) return
+  moduleClientLastHash.set(client, status.hash)
+  const branch = await moduleGitBranch(workdir)
+  const msg = createGitStatusMessage(branch, status.files, status.sync)
+  const seq = client.lastSentSeq + 1
+  sendFn(client, serializeServerMessage({ ...msg, sessionId: client.activeSessionId ?? '' }), seq)
+}
+
+const moduleClientLastHash = new Map<ClientConnection, string>()
 const moduleWorkdirInterval = new Map<string, ReturnType<typeof setInterval>>()
 const moduleWorkdirPending = new Set<string>()
 const gitPollInterval = parseInt(process.env['OPENFOX_GIT_POLL_INTERVAL'] ?? '', 10) || 10_000
@@ -157,24 +193,22 @@ function moduleGitPoll(workdir: string) {
   moduleWorkdirPending.add(workdir)
   ;(async () => {
     try {
-      const branch = await moduleGitBranch(workdir)
-      const { hash, files, sync } = await moduleGitDiff(workdir)
-      const lastHash = moduleWorkdirLastHash.get(workdir)
-      if (hash !== lastHash) {
-        moduleWorkdirLastHash.set(workdir, hash)
-        const msg = createGitStatusMessage(branch, files, sync)
-        const activeClients = moduleClients
-        const sendFn = moduleEnqueueSend
-        if (!activeClients || !sendFn) return
-        for (const [ws, client] of activeClients) {
-          if (client.activeWorkdir === workdir && ws.readyState === WebSocket.OPEN) {
-            const seq = client.lastSentSeq + 1
-            sendFn(client, serializeServerMessage({ ...msg, sessionId: client.activeSessionId ?? '' }), seq)
-          }
+      const activeClients = moduleClients
+      const sendFn = moduleEnqueueSend
+      if (!activeClients || !sendFn) return
+      // Per-client status: each session has its own git baseline, so two
+      // clients on the same workdir can see different diffs. The status is
+      // computed once per (workdir, baseline) per tick — clients sharing a
+      // session baseline reuse the same computation.
+      const statusCache = new Map<string, GitStatusSnapshot | null>()
+      for (const [ws, client] of activeClients) {
+        if (client.activeWorkdir !== workdir || ws.readyState !== WebSocket.OPEN) continue
+        try {
+          await modulePushGitStatus(client, sendFn, false, statusCache)
+        } catch {
+          /* skip */
         }
       }
-    } catch {
-      /* skip */
     } finally {
       moduleWorkdirPending.delete(workdir)
     }
@@ -192,27 +226,20 @@ function moduleStopGitPolling(workdir: string) {
   if (interval !== undefined) {
     clearInterval(interval)
     moduleWorkdirInterval.delete(workdir)
-    moduleWorkdirLastHash.delete(workdir)
   }
 }
 
 async function moduleRefreshGitStatus(workdir: string): Promise<void> {
-  try {
-    const branch = await moduleGitBranch(workdir)
-    const { hash, files, sync } = await moduleGitDiff(workdir)
-    moduleWorkdirLastHash.set(workdir, hash)
-    const msg = createGitStatusMessage(branch, files, sync)
-    const activeClients = moduleClients
-    const sendFn = moduleEnqueueSend
-    if (!activeClients || !sendFn) return
-    for (const [ws, client] of activeClients) {
-      if (client.activeWorkdir === workdir && ws.readyState === WebSocket.OPEN) {
-        const seq = client.lastSentSeq + 1
-        sendFn(client, serializeServerMessage({ ...msg, sessionId: client.activeSessionId ?? '' }), seq)
-      }
+  const activeClients = moduleClients
+  const sendFn = moduleEnqueueSend
+  if (!activeClients || !sendFn) return
+  for (const [ws, client] of activeClients) {
+    if (client.activeWorkdir !== workdir || ws.readyState !== WebSocket.OPEN) continue
+    try {
+      await modulePushGitStatus(client, sendFn, true)
+    } catch {
+      /* skip */
     }
-  } catch {
-    /* skip */
   }
 }
 
@@ -767,12 +794,19 @@ export function createWebSocketServer(
 
       // Always send git.status after a session update to sync workspace/branch in the UI,
       // even when the workspace path hasn't changed (e.g. branch-only change).
+      // Per-client: each session has its own git baseline.
       if (effectiveWorkdir) {
         ;(async () => {
-          const branch = await moduleGitBranch(effectiveWorkdir)
-          if (!branch) return
-          const { files, sync } = await moduleGitDiff(effectiveWorkdir)
-          broadcastForSession(updatedSession.id, createGitStatusMessage(branch, files, sync))
+          const sendFn = moduleEnqueueSend
+          if (!sendFn) return
+          for (const [ws, client] of clients) {
+            if (client.activeSessionId !== updatedSession.id || ws.readyState !== WebSocket.OPEN) continue
+            try {
+              await modulePushGitStatus(client, sendFn, true)
+            } catch {
+              /* skip */
+            }
+          }
         })()
       }
     }
@@ -1104,6 +1138,7 @@ export function createWebSocketServer(
       logger.debug('WebSocket client disconnected')
       const client = clients.get(ws)
       const disconnectedWorkdir = client?.activeWorkdir ?? null
+      if (client) moduleClientLastHash.delete(client)
       // Unsubscribe from global all-session subscription
       if (client?.globalSubscription) {
         client.globalSubscription()
@@ -1262,13 +1297,17 @@ async function handleClientMessage(
       const effectiveWorkdir = sessionManager.getEffectiveWorkdir(session.id)
       client.activeWorkdir = effectiveWorkdir
 
-      // Send initial git status immediately
+      // Send initial git status immediately (session-scoped: includes changes
+      // committed since the session baseline)
       if (effectiveWorkdir) {
-        const branch = await moduleGitBranch(effectiveWorkdir)
-        const { files, sync } = await moduleGitDiff(effectiveWorkdir)
-        const msg = createGitStatusMessage(branch, files, sync)
-        send(msg)
-        if (branch) moduleStartGitPolling(effectiveWorkdir)
+        const status = await moduleGitStatusFor(effectiveWorkdir, session.id)
+        if (status) {
+          moduleClientLastHash.set(client, status.hash)
+          const branch = await moduleGitBranch(effectiveWorkdir)
+          const msg = createGitStatusMessage(branch, status.files, status.sync)
+          send(msg)
+          if (branch) moduleStartGitPolling(effectiveWorkdir)
+        }
       }
 
       ensureEventStoreSubscription(session.id)

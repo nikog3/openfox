@@ -371,6 +371,23 @@ export function getSessionMessageCount(id: string): number {
   }
 }
 
+export function getGitBaselineCommit(id: string): string | null {
+  try {
+    const db = getDatabase()
+    const row = db.prepare(`SELECT git_baseline_commit FROM sessions WHERE id = ?`).get(id) as
+      { git_baseline_commit: string | null } | undefined
+    return row?.git_baseline_commit ?? null
+  } catch {
+    // Database not initialized (test scenarios) - return null
+    return null
+  }
+}
+
+export function setGitBaselineCommit(id: string, commit: string): void {
+  const db = getDatabase()
+  db.prepare(`UPDATE sessions SET git_baseline_commit = ? WHERE id = ?`).run(commit, id)
+}
+
 export function listSessions(): SessionSummary[] {
   const db = getDatabase()
 

@@ -350,6 +350,12 @@ function runMigrations(db: Database.Database): void {
     db.exec(`ALTER TABLE sessions ADD COLUMN branch TEXT`)
   }
 
+  // Migration: Add git_baseline_commit column (session's git baseline for diffs)
+  if (!columnNames.includes('git_baseline_commit')) {
+    logger.info('Migrating sessions table: adding git_baseline_commit column')
+    db.exec(`ALTER TABLE sessions ADD COLUMN git_baseline_commit TEXT`)
+  }
+
   // Create workflow_executions table for first-class workflow state management
   db.exec(`
     CREATE TABLE IF NOT EXISTS workflow_executions (

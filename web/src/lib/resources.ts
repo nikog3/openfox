@@ -960,17 +960,27 @@ export interface GitFileDiffData {
   diff: string
 }
 
-export async function fetchGitFileDiff(workdir: string, path: string, staged = false): Promise<GitFileDiffData> {
-  const res = await authFetch(
-    `/api/git/diff?workdir=${encodeURIComponent(workdir)}&path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}`,
-  )
+export async function fetchGitFileDiff(
+  workdir: string,
+  path: string,
+  staged = false,
+  sessionId?: string,
+): Promise<GitFileDiffData> {
+  const params = new URLSearchParams({
+    workdir,
+    path,
+    staged: staged ? '1' : '0',
+  })
+  if (sessionId) params.set('sessionId', sessionId)
+  const res = await authFetch(`/api/git/diff?${params.toString()}`)
   if (!res.ok) throw new Error(`Failed to load file diff (${res.status})`)
   return (await res.json()) as GitFileDiffData
 }
 
-/** Unified diff for a single file (staged or unstaged view), keyed by workdir + path + view. */
-export const gitFileDiffResource = resource<GitFileDiffData, [string, string, boolean]>({
-  key: (workdir, path, staged) => `git-file-diff:${workdir}:${path}:${staged ? 'staged' : 'unstaged'}`,
+/** Unified diff for a single file (staged or unstaged view), keyed by workdir + path + view + session. */
+export const gitFileDiffResource = resource<GitFileDiffData, [string, string, boolean, string?]>({
+  key: (workdir, path, staged, sessionId) =>
+    `git-file-diff:${workdir}:${path}:${staged ? 'staged' : 'unstaged'}:${sessionId ?? ''}`,
   fetch: fetchGitFileDiff,
   maxAgeMs: 0,
 })

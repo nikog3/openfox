@@ -129,6 +129,11 @@ function gitExitCode(cwd: string, args: string[]): Promise<number> {
   return gitRun(cwd, args).then((r) => r.code)
 }
 
+/** True when `ref` resolves to an object in the repository. */
+export function gitObjectExists(cwd: string, ref: string): Promise<boolean> {
+  return gitRun(cwd, ['cat-file', '-e', ref]).then((r) => r.code === 0)
+}
+
 function parsePorcelainLine(line: string): { x: string; y: string; path: string } | null {
   if (line.length < 4) return null
   const x = line[0]!
@@ -216,15 +221,28 @@ async function countFileLines(absPath: string): Promise<number> {
   }
 }
 
-async function nativeGetGitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
-  const [statusOut, stagedOut, unstagedOut] = await Promise.all([
-    gitOutput(cwd, ['status', '--porcelain', '-uall', '--ignore-submodules=none']),
-    gitOutput(cwd, ['diff', '--numstat', '--cached', '--ignore-submodules=none']),
-    gitOutput(cwd, ['diff', '--numstat', '--ignore-submodules=none']),
-  ])
+async function nativeGetGitDiffFiles(cwd: string, baseRef?: string): Promise<GitDiffFile[]> {
+  const statusOut = await gitOutput(cwd, ['status', '--porcelain', '-uall', '--ignore-submodules=none'])
 
-  const stagedCounts = parseNumstat(stagedOut)
-  const unstagedCounts = parseNumstat(unstagedOut)
+  // With a baseline commit, counts are measured against that commit (worktree
+  // vs base) so changes stay visible after they are committed.
+  let stagedCounts: Map<string, { additions: number; deletions: number }>
+  let unstagedCounts: Map<string, { additions: number; deletions: number }>
+  let baseCounts: Map<string, { additions: number; deletions: number }> | null = null
+
+  if (baseRef) {
+    const baseOut = await gitOutput(cwd, ['diff', '--numstat', baseRef, '--ignore-submodules=none'])
+    baseCounts = parseNumstat(baseOut)
+    stagedCounts = baseCounts
+    unstagedCounts = baseCounts
+  } else {
+    const [stagedOut, unstagedOut] = await Promise.all([
+      gitOutput(cwd, ['diff', '--numstat', '--cached', '--ignore-submodules=none']),
+      gitOutput(cwd, ['diff', '--numstat', '--ignore-submodules=none']),
+    ])
+    stagedCounts = parseNumstat(stagedOut)
+    unstagedCounts = parseNumstat(unstagedOut)
+  }
 
   const entries = statusOut
     .split('\n')
@@ -256,13 +274,52 @@ async function nativeGetGitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
       additions = untrackedLines.get(path) ?? 0
     } else {
       status = x === 'A' || y === 'A' ? 'added' : x === 'D' || y === 'D' ? 'deleted' : 'modified'
-      const s = stagedCounts.get(path)
-      const u = unstagedCounts.get(path)
-      additions = (s?.additions ?? 0) + (u?.additions ?? 0)
-      deletions = (s?.deletions ?? 0) + (u?.deletions ?? 0)
+      if (baseCounts) {
+        const b = baseCounts.get(path)
+        additions = b?.additions ?? 0
+        deletions = b?.deletions ?? 0
+      } else {
+        const s = stagedCounts.get(path)
+        const u = unstagedCounts.get(path)
+        additions = (s?.additions ?? 0) + (u?.additions ?? 0)
+        deletions = (s?.deletions ?? 0) + (u?.deletions ?? 0)
+      }
     }
 
     files.push({ path, status, staged, unstaged, untracked, additions, deletions })
+  }
+
+  // Files changed only by commits made after the baseline (worktree matches
+  // HEAD) are not in `git status` — surface them so the session diff survives
+  // a commit.
+  if (baseCounts) {
+    const base = baseRef!
+    const seen = new Set(files.map((f) => f.path))
+    const committedOnly: string[] = []
+    for (const path of baseCounts.keys()) {
+      if (!seen.has(path)) committedOnly.push(path)
+    }
+    await mapWithConcurrency(committedOnly, COUNT_LINES_CONCURRENCY, async (path) => {
+      const inBase = await gitExitCode(cwd, ['cat-file', '-e', `${base}:${path}`])
+      let onDisk = false
+      try {
+        await stat(join(cwd, path))
+        onDisk = true
+      } catch {
+        /* not on disk */
+      }
+      const status: GitDiffFile['status'] = inBase !== 0 ? 'added' : !onDisk ? 'deleted' : 'modified'
+      const counts = baseCounts!.get(path)
+      files.push({
+        path,
+        status,
+        staged: true,
+        unstaged: false,
+        untracked: false,
+        additions: counts?.additions ?? 0,
+        deletions: counts?.deletions ?? 0,
+      })
+    })
   }
 
   return files
@@ -270,7 +327,7 @@ async function nativeGetGitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
 
 export async function getGitDiffFiles(
   cwd: string,
-  context?: { sessionId?: string; projectId?: string },
+  context?: { sessionId?: string; projectId?: string; baseRef?: string },
 ): Promise<GitDiffFile[]> {
   const pluginDiffFiles = await resolveVcsDiffFiles(toVcsContext(cwd, context))
 
@@ -286,7 +343,7 @@ export async function getGitDiffFiles(
     }))
   }
 
-  return nativeGetGitDiffFiles(cwd)
+  return nativeGetGitDiffFiles(cwd, context?.baseRef)
 }
 
 export async function formatGitDiffFiles(
@@ -330,16 +387,41 @@ export async function getGitSyncInfo(cwd: string): Promise<GitStatusSync | null>
   return parseAheadBehind(stdout)
 }
 
+function syntheticAdditionDiff(cwd: string, path: string): Promise<string> {
+  return readFile(join(cwd, path), 'utf8')
+    .then((content) => {
+      const lines = content.replace(/\n$/, '').split('\n')
+      const header = `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n`
+      return header + lines.map((l) => `+${l}`).join('\n')
+    })
+    .catch(() => {
+      throw new Error(`File not found: ${path}`)
+    })
+}
+
 /**
  * Unified diff of a single file. `staged` selects the index view
  * (`git diff --cached -- <path>`), otherwise the working-tree view
  * (`git diff -- <path>`). Files not in HEAD (untracked) get a synthesized
  * addition-only diff. Throws for paths that exist neither in HEAD nor on disk.
+ *
+ * With `baseRef`, the diff is computed against that commit
+ * (`git diff <baseRef> -- <path>`), so the file's changes stay visible after
+ * they are committed.
  */
-export async function getGitFileDiff(cwd: string, path: string, staged = false): Promise<string> {
+export async function getGitFileDiff(cwd: string, path: string, staged = false, baseRef?: string): Promise<string> {
   if (resolveSafePath(cwd, path) === null) {
     throw new Error(`Invalid path: ${path}`)
   }
+
+  if (baseRef) {
+    const inBase = await gitExitCode(cwd, ['cat-file', '-e', `${baseRef}:${path}`])
+    if (inBase !== 0) {
+      return syntheticAdditionDiff(cwd, path)
+    }
+    return gitOutput(cwd, ['diff', baseRef, '--', path])
+  }
+
   const inHead = await gitExitCode(cwd, ['cat-file', '-e', `HEAD:${path}`])
 
   if (inHead !== 0) {
@@ -347,14 +429,7 @@ export async function getGitFileDiff(cwd: string, path: string, staged = false):
       const cached = await gitOutput(cwd, ['diff', '--cached', '--', path])
       if (cached.trim()) return cached
     }
-    try {
-      const content = await readFile(join(cwd, path), 'utf8')
-      const lines = content.replace(/\n$/, '').split('\n')
-      const header = `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n`
-      return header + lines.map((l) => `+${l}`).join('\n')
-    } catch {
-      throw new Error(`File not found: ${path}`)
-    }
+    return syntheticAdditionDiff(cwd, path)
   }
 
   return gitOutput(cwd, staged ? ['diff', '--cached', '--', path] : ['diff', '--', path])
@@ -378,17 +453,19 @@ function gitRun(cwd: string, args: string[]): Promise<{ code: number; stderr: st
 }
 
 /**
- * Restores a single file to its HEAD state. Tracked files get unstaged and
- * their worktree changes discarded; untracked files are deleted. Throws with
- * the git error message on failure.
+ * Restores a single file to its state at `baseRef` (defaults to HEAD). Files
+ * in the index are reset to the source — reverting changes, or removing the
+ * file entirely when it is not in the source; untracked files are deleted.
+ * Throws with the git error message on failure.
  */
-export async function restoreGitFile(cwd: string, path: string): Promise<void> {
+export async function restoreGitFile(cwd: string, path: string, baseRef?: string): Promise<void> {
   if (resolveSafePath(cwd, path) === null) {
     throw new Error(`Invalid path: ${path}`)
   }
+  const source = baseRef ?? 'HEAD'
   const inIndex = await gitExitCode(cwd, ['ls-files', '--error-unmatch', '--', path])
   if (inIndex === 0) {
-    const { code, stderr } = await gitRun(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', path])
+    const { code, stderr } = await gitRun(cwd, ['restore', `--source=${source}`, '--staged', '--worktree', '--', path])
     if (code !== 0) throw new Error(stderr.trim() || `git restore failed for ${path}`)
   } else {
     const { code, stderr } = await gitRun(cwd, ['clean', '-f', '--', path])
@@ -397,13 +474,15 @@ export async function restoreGitFile(cwd: string, path: string): Promise<void> {
 }
 
 /**
- * Resets the entire working tree to HEAD: discards all staged and unstaged
- * changes to tracked files and deletes all untracked files/directories.
- * Throws with the git error message on failure.
+ * Resets the entire working tree to `baseRef` (defaults to HEAD): discards all
+ * staged and unstaged changes to tracked files and deletes all files that are
+ * not in the source. The HEAD pointer is left untouched. Throws with the git
+ * error message on failure.
  */
-export async function restoreGitAll(cwd: string): Promise<void> {
-  const reset = await gitRun(cwd, ['reset', '--hard', 'HEAD'])
-  if (reset.code !== 0) throw new Error(reset.stderr.trim() || 'git reset --hard failed')
+export async function restoreGitAll(cwd: string, baseRef?: string): Promise<void> {
+  const source = baseRef ?? 'HEAD'
+  const restore = await gitRun(cwd, ['restore', `--source=${source}`, '--staged', '--worktree', '--', '.'])
+  if (restore.code !== 0) throw new Error(restore.stderr.trim() || 'git restore failed')
   const clean = await gitRun(cwd, ['clean', '-fd'])
   if (clean.code !== 0) throw new Error(clean.stderr.trim() || 'git clean failed')
 }
