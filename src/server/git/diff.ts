@@ -224,8 +224,8 @@ async function countFileLines(absPath: string): Promise<number> {
 async function nativeGetGitDiffFiles(cwd: string, baseRef?: string): Promise<GitDiffFile[]> {
   const statusOut = await gitOutput(cwd, ['status', '--porcelain', '-uall', '--ignore-submodules=none'])
 
-  // With a baseline commit, counts are measured against that commit (worktree
-  // vs base) so changes stay visible after they are committed.
+  // With a baseline commit, counts for pending files are measured against that
+  // commit (worktree vs base) so each file shows its full session delta.
   let stagedCounts: Map<string, { additions: number; deletions: number }>
   let unstagedCounts: Map<string, { additions: number; deletions: number }>
   let baseCounts: Map<string, { additions: number; deletions: number }> | null = null
@@ -287,39 +287,6 @@ async function nativeGetGitDiffFiles(cwd: string, baseRef?: string): Promise<Git
     }
 
     files.push({ path, status, staged, unstaged, untracked, additions, deletions })
-  }
-
-  // Files changed only by commits made after the baseline (worktree matches
-  // HEAD) are not in `git status` — surface them so the session diff survives
-  // a commit.
-  if (baseCounts) {
-    const base = baseRef!
-    const seen = new Set(files.map((f) => f.path))
-    const committedOnly: string[] = []
-    for (const path of baseCounts.keys()) {
-      if (!seen.has(path)) committedOnly.push(path)
-    }
-    await mapWithConcurrency(committedOnly, COUNT_LINES_CONCURRENCY, async (path) => {
-      const inBase = await gitExitCode(cwd, ['cat-file', '-e', `${base}:${path}`])
-      let onDisk = false
-      try {
-        await stat(join(cwd, path))
-        onDisk = true
-      } catch {
-        /* not on disk */
-      }
-      const status: GitDiffFile['status'] = inBase !== 0 ? 'added' : !onDisk ? 'deleted' : 'modified'
-      const counts = baseCounts!.get(path)
-      files.push({
-        path,
-        status,
-        staged: true,
-        unstaged: false,
-        untracked: false,
-        additions: counts?.additions ?? 0,
-        deletions: counts?.deletions ?? 0,
-      })
-    })
   }
 
   return files

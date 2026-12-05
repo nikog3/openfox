@@ -341,7 +341,7 @@ describe('getGitDiffFiles', () => {
     ])
   })
 
-  it('surfaces files changed only by commits after the baseline', async () => {
+  it('does not surface files changed only by commits after the baseline', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
     try {
       await mkdir(join(dir, 'src'), { recursive: true })
@@ -349,81 +349,12 @@ describe('getGitDiffFiles', () => {
       mockGitByArgs((args) => {
         if (args[0] === 'status') return { stdout: '' }
         if (args[0] === 'diff') return { stdout: '2\t1\tsrc/committed.ts\n' }
-        if (args[0] === 'cat-file') return { code: 0 }
         return {}
       })
 
       const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
 
-      expect(files).toEqual([
-        {
-          path: 'src/committed.ts',
-          status: 'modified',
-          staged: true,
-          unstaged: false,
-          untracked: false,
-          additions: 2,
-          deletions: 1,
-        },
-      ])
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('marks committed-only files missing from disk as deleted', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
-    try {
-      mockGitByArgs((args) => {
-        if (args[0] === 'status') return { stdout: '' }
-        if (args[0] === 'diff') return { stdout: '0\t4\tsrc/gone.ts\n' }
-        if (args[0] === 'cat-file') return { code: 0 }
-        return {}
-      })
-
-      const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
-
-      expect(files).toEqual([
-        {
-          path: 'src/gone.ts',
-          status: 'deleted',
-          staged: true,
-          unstaged: false,
-          untracked: false,
-          additions: 0,
-          deletions: 4,
-        },
-      ])
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('marks committed-only files absent from the baseline as added', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'openfox-git-diff-'))
-    try {
-      await mkdir(join(dir, 'src'), { recursive: true })
-      await writeFile(join(dir, 'src/fresh.ts'), 'new\n', 'utf8')
-      mockGitByArgs((args) => {
-        if (args[0] === 'status') return { stdout: '' }
-        if (args[0] === 'diff') return { stdout: '1\t0\tsrc/fresh.ts\n' }
-        if (args[0] === 'cat-file') return { code: 1 }
-        return {}
-      })
-
-      const files = await getGitDiffFiles(dir, { baseRef: 'abc123' })
-
-      expect(files).toEqual([
-        {
-          path: 'src/fresh.ts',
-          status: 'added',
-          staged: true,
-          unstaged: false,
-          untracked: false,
-          additions: 1,
-          deletions: 0,
-        },
-      ])
+      expect(files).toEqual([])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
