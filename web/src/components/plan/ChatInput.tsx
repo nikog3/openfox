@@ -852,7 +852,7 @@ export function ChatInput({
   )
 
   return (
-    <div className="relative">
+    <div className="relative flex min-h-0 flex-col">
       <div className="absolute -top-8 left-2 @md:left-4 z-10">
         <RunningIndicator />
       </div>
@@ -897,10 +897,11 @@ export function ChatInput({
           ...(sessionId ? { sessionId } : {}),
           ...(workdir ? { workdir } : {}),
         }}
+        className="flex min-h-0 flex-1 flex-col"
       >
         <form
           onSubmit={handleSubmit}
-          className={`p-2 @md:p-4 bg-secondary rounded-lg ${
+          className={`flex min-h-0 flex-1 flex-col p-2 @md:p-4 bg-secondary rounded-lg ${
             sttStatus === 'listening'
               ? 'ring-2 ring-accent-error/40'
               : sttStatus === 'loading'
@@ -988,7 +989,10 @@ export function ChatInput({
           )}
 
           {attachments.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-2">
+            <div
+              data-testid="chat-attachments"
+              className="mb-3 flex max-h-44 flex-wrap gap-2 overflow-y-auto pt-2 pr-2"
+            >
               {attachments.map((attachment) => (
                 <AttachmentPreview key={attachment.id} attachment={attachment} onRemove={handleRemoveAttachment} />
               ))}
@@ -1026,7 +1030,8 @@ export function ChatInput({
 
           <div
             ref={composerWrapRef}
-            className={`flex items-end gap-3 p-3 rounded transition-colors ${
+            data-testid="chat-composer-row"
+            className={`shrink-0 flex items-end gap-3 p-3 rounded transition-colors ${
               dragOver ? 'bg-accent-primary/10' : 'bg-primary'
             }`}
             onDragOver={handleDragOver}
@@ -1121,7 +1126,10 @@ export function ChatInput({
               ...(workdir ? { workdir } : {}),
             }}
           >
-            <div className="mt-3 flex flex-col gap-y-1 @md:flex-row @md:flex-nowrap @md:items-center @md:gap-x-2">
+            <div
+              data-testid="chat-composer-toolbar"
+              className="mt-3 flex shrink-0 flex-col gap-y-1 @md:flex-row @md:flex-nowrap @md:items-center @md:gap-x-2"
+            >
               <div className="flex items-center justify-between gap-2 @md:justify-start">
                 <AgentSelector />
                 <DangerLevelSelector />

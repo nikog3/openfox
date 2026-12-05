@@ -174,3 +174,40 @@ describe('ChatInput auto-resize', () => {
     expect(writes.at(-1)).toBe('124px')
   })
 })
+
+describe('ChatInput attachments overflow', () => {
+  it('caps and scrolls the attachments zone so the composer stays visible with many photos', () => {
+    const attachments = Array.from({ length: 20 }, (_, i) => ({
+      id: `a${i}`,
+      filename: `photo-${i}.jpg`,
+      mimeType: 'image/jpeg',
+      size: 1024,
+      data: 'data:image/jpeg;base64,',
+    })) as never[]
+    render(<ChatInput {...chatProps('')} attachments={attachments} />)
+
+    const zone = screen.getByTestId('chat-attachments')
+    expect(zone.className).toContain('max-h-44')
+    expect(zone.className).toContain('overflow-y-auto')
+
+    expect(screen.getByTestId('chat-composer-row').className).toContain('shrink-0')
+    expect(screen.getByTestId('chat-composer-toolbar').className).toContain('shrink-0')
+  })
+
+  it('pads the scroll zone so the overlay close buttons are not clipped at the edges', () => {
+    const attachments = Array.from({ length: 2 }, (_, i) => ({
+      id: `a${i}`,
+      filename: `photo-${i}.jpg`,
+      mimeType: 'image/jpeg',
+      size: 1024,
+      data: 'data:image/jpeg;base64,',
+    })) as never[]
+    render(<ChatInput {...chatProps('')} attachments={attachments} />)
+
+    // CloseButton sits at -top-2/-right-2, 8px outside the card; the scroll
+    // zone must reserve that space or the first-row buttons get cut in half.
+    const zone = screen.getByTestId('chat-attachments')
+    expect(zone.className).toContain('pt-2')
+    expect(zone.className).toContain('pr-2')
+  })
+})
