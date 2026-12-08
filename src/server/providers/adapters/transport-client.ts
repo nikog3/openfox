@@ -134,6 +134,7 @@ export function createTransportLLMClient(
     getProfile: () => profile,
     getBackend: () => backend,
     getBaseUrl: () => provider.url,
+    getApiKey: () => provider.apiKey,
     setBackend(next) {
       backend = next
     },

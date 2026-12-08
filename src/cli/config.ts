@@ -25,6 +25,7 @@ const backendSchema = z.enum([
   'sglang',
   'ollama',
   'llamacpp',
+  'strata',
   'lmstudio',
   'unsloth',
   'openai',

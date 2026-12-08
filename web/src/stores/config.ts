@@ -11,6 +11,7 @@ type Backend =
   | 'sglang'
   | 'ollama'
   | 'llamacpp'
+  | 'strata'
   | 'lmstudio'
   | 'unsloth'
   | 'openai'
@@ -59,6 +60,8 @@ function getBackendDisplayName(backend: Backend): string {
       return 'Ollama'
     case 'llamacpp':
       return 'llama.cpp'
+    case 'strata':
+      return 'Strata'
     case 'lmstudio':
       return 'LM Studio'
     case 'unsloth':

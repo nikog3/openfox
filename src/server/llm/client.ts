@@ -13,6 +13,7 @@ import { logger } from '../utils/logger.js'
 import { LLMError } from '../utils/errors.js'
 import { getModelProfile, type ModelProfile } from './profiles.js'
 import { type Backend, getBackendCapabilities } from './backend.js'
+import { detectStrataServer } from './backend-detect.js'
 import { ensureVersionPrefix, stripVersionPrefix } from './url-utils.js'
 import {
   buildNonStreamingCreateParams,
@@ -55,6 +56,8 @@ export interface LLMClientWithModel extends LLMClient {
   setBackend(backend: Backend): void
   /** The server base URL (with version prefix, e.g. http://host:8080/v1). */
   getBaseUrl(): string
+  /** The API key configured for this client (Strata's /metrics requires Bearer auth). */
+  getApiKey?(): string | undefined
   /** True when the active model is routed to the OpenAI Responses API. */
   usesResponsesApi?(): boolean
   /** The reasoning effort this client was created with (if any). */
@@ -62,16 +65,38 @@ export interface LLMClientWithModel extends LLMClient {
 }
 
 /**
- * The server URL for live prefill progress, when the client's backend exposes
- * it (llama.cpp's /slots endpoint). Returns null for other backends and for
- * partial clients (test mocks cast via `as never`) that lack the accessors.
+ * How to poll live prefill progress for a client's server:
+ * - `slots`: the llama.cpp GET /slots endpoint (no auth),
+ * - `metrics`: the Strata GET /metrics endpoint (Bearer auth when a key exists).
  */
-export function getSlotProgressBaseUrl(client: LLMClientWithModel): string | null {
+export interface PrefillProgressInfo {
+  source: 'slots' | 'metrics'
+  baseUrl: string
+  apiKey?: string
+}
+
+/**
+ * Resolve the live prefill-progress source for a client. The backend's
+ * capabilities decide first (llama.cpp → /slots, Strata → /metrics); an
+ * "unknown" backend probes the server's /health once (cached) to detect a
+ * Strata engine. Returns null for other backends and for partial clients
+ * (test mocks cast via `as never`) that lack the accessors.
+ */
+export async function getPrefillProgressInfo(client: LLMClientWithModel): Promise<PrefillProgressInfo | null> {
   const getBackend = (client as Partial<LLMClientWithModel>).getBackend
   const getBaseUrl = (client as Partial<LLMClientWithModel>).getBaseUrl
+  const getApiKey = (client as Partial<LLMClientWithModel>).getApiKey
   if (typeof getBackend !== 'function' || typeof getBaseUrl !== 'function') return null
-  if (!getBackendCapabilities(getBackend()).exposesSlotProgress) return null
-  return getBaseUrl()
+  const capabilities = getBackendCapabilities(getBackend())
+  const apiKey = typeof getApiKey === 'function' ? getApiKey() : undefined
+  if (capabilities.exposesSlotProgress) return { source: 'slots', baseUrl: getBaseUrl() }
+  if (capabilities.exposesMetricsProgress) {
+    return { source: 'metrics', baseUrl: getBaseUrl(), ...(apiKey !== undefined ? { apiKey } : {}) }
+  }
+  if (getBackend() === 'unknown' && (await detectStrataServer(getBaseUrl()))) {
+    return { source: 'metrics', baseUrl: getBaseUrl(), ...(apiKey !== undefined ? { apiKey } : {}) }
+  }
+  return null
 }
 
 /**
@@ -171,6 +196,10 @@ export function createLLMClient(
 
     getBaseUrl() {
       return baseURL
+    },
+
+    getApiKey() {
+      return config.llm.apiKey
     },
 
     setBackend(newBackend: Backend) {

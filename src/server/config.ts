@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Config, LlmBackend } from '../shared/types.js'
 
-const backendSchema = z.enum(['vllm', 'sglang', 'ollama', 'llamacpp', 'unknown']).default('unknown')
+const backendSchema = z.enum(['vllm', 'sglang', 'ollama', 'llamacpp', 'strata', 'unknown']).default('unknown')
 
 const envSchema = z.object({
   // New env var name, with fallback to old name for backward compatibility

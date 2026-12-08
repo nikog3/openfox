@@ -8,6 +8,7 @@ export type Backend =
   | 'sglang'
   | 'ollama'
   | 'llamacpp'
+  | 'strata'
   | 'lmstudio'
   | 'unsloth'
   | 'opencode-go'
@@ -38,6 +39,11 @@ export interface BackendCapabilities {
    * (llama.cpp slot state: n_prompt_tokens_processed / n_prompt_tokens).
    */
   exposesSlotProgress: boolean
+  /**
+   * Whether the engine exposes live prefill progress via GET /metrics
+   * (Strata's live block: per-slot prompt_read / prompt_total).
+   */
+  exposesMetricsProgress: boolean
 }
 
 const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
@@ -48,6 +54,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   sglang: {
     supportsChatTemplateKwargs: true,
@@ -56,6 +63,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   openai: {
     supportsChatTemplateKwargs: false,
@@ -64,6 +72,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: true,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   anthropic: {
     supportsChatTemplateKwargs: false,
@@ -72,6 +81,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   ollama: {
     supportsChatTemplateKwargs: false,
@@ -80,6 +90,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   llamacpp: {
     supportsChatTemplateKwargs: false,
@@ -88,6 +99,18 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: true,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: true,
+    exposesMetricsProgress: false,
+  },
+  // Strata exposes live prefill progress via GET /metrics (Bearer auth),
+  // not the llama.cpp /slots endpoint.
+  strata: {
+    supportsChatTemplateKwargs: false,
+    supportsTopK: true,
+    supportsNumCtx: false,
+    routesEffortViaChatTemplateKwargs: true,
+    usesMaxCompletionTokens: false,
+    exposesSlotProgress: false,
+    exposesMetricsProgress: true,
   },
   lmstudio: {
     supportsChatTemplateKwargs: false,
@@ -96,6 +119,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: true,
+    exposesMetricsProgress: false,
   },
   // Unsloth Studio serves an OpenAI-compatible API on a local port.
   unsloth: {
@@ -105,6 +129,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   'opencode-go': {
     supportsChatTemplateKwargs: false,
@@ -113,6 +138,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
   unknown: {
     supportsChatTemplateKwargs: true,
@@ -121,6 +147,7 @@ const BACKEND_CAPABILITIES: Record<Backend, BackendCapabilities> = {
     routesEffortViaChatTemplateKwargs: false,
     usesMaxCompletionTokens: false,
     exposesSlotProgress: false,
+    exposesMetricsProgress: false,
   },
 }
 
@@ -195,6 +222,8 @@ export function getBackendDisplayName(backend: Backend): string {
       return 'Ollama'
     case 'llamacpp':
       return 'llama.cpp'
+    case 'strata':
+      return 'Strata'
     case 'lmstudio':
       return 'LM Studio'
     case 'unsloth':

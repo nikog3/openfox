@@ -2365,7 +2365,8 @@ export async function createServerHandle(config: Config): Promise<ServerHandle> 
       const rawModels = await fetchModelsWithContext(
         url,
         apiKey,
-        backend as 'ollama' | 'vllm' | 'sglang' | 'llamacpp' | 'lmstudio' | 'unsloth' | 'unknown' | undefined,
+        backend as
+          'ollama' | 'vllm' | 'sglang' | 'llamacpp' | 'strata' | 'lmstudio' | 'unsloth' | 'unknown' | undefined,
       )
       if (rawModels.length === 0) {
         return res.status(404).json({ error: `No models found at ${buildModelsUrl(url)}`, url })

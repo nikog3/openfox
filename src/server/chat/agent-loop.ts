@@ -11,9 +11,10 @@
 import type { InjectedFile, StatsIdentity, ToolCall, ToolMode, ToolResult } from '../../shared/types.js'
 import type { ServerMessage } from '../../shared/protocol.js'
 import type { LLMClientWithModel } from '../llm/client.js'
-import { getSlotProgressBaseUrl } from '../llm/client.js'
+import { getPrefillProgressInfo } from '../llm/client.js'
 import { estimatePromptTokens, fetchKnownTaskIds, startPrefillProgressPolling } from '../llm/prefill-progress.js'
 import type { PrefillProgressFinal, PrefillProgressSnapshot } from '../llm/prefill-progress.js'
+import { fetchStrataBusySnapshot, startStrataPrefillProgressPolling } from '../llm/strata-prefill-progress.js'
 import { getModelProfile } from '../llm/profiles.js'
 import type { LLMToolDefinition } from '../llm/types.js'
 import type { ProviderManager } from '../provider-manager.js'
@@ -932,7 +933,8 @@ export async function runTopLevelAgentLoop(
         // Prefill feedback: announce the LLM call (the assistant message.start is
         // deliberately deferred until the first token, so without this event the
         // client has nothing to render while the prompt is being processed) and,
-        // when the engine supports it, poll its live prefill progress (/slots).
+        // when the engine supports it, poll its live prefill progress
+        // (llama.cpp /slots or Strata /metrics).
         append(
           createEvent('llm.call_start', {
             messageId: assistantMsgId,
@@ -940,7 +942,7 @@ export async function runTopLevelAgentLoop(
             ...subAgentTags(),
           }),
         )
-        const slotProgressUrl = getSlotProgressBaseUrl(attemptClient)
+        const progressInfo = await getPrefillProgressInfo(attemptClient)
         // Per-round: a measurement captured by a previous round's poller must
         // not leak into this round's stats.
         prefillMeasurement = undefined
@@ -948,28 +950,52 @@ export async function runTopLevelAgentLoop(
         prefillIdentity = undefined
         let stopPrefillProgress = () => {}
         let prefillStartedAt: number | undefined
-        if (slotProgressUrl) {
-          // Snapshot the engine's known task ids BEFORE the request is sent:
-          // the slot that gains a new id_task afterwards is ours. Identity
-          // tracking replaces the prompt-size guess, which is ambiguous with
-          // multiple parallel slots (llama.cpp --parallel >= 2).
-          const knownTaskIds = await fetchKnownTaskIds(slotProgressUrl, signal)
-          prefillStartedAt = Date.now()
-          stopPrefillProgress = startPrefillProgressPolling({
-            serverBaseUrl: slotProgressUrl,
-            expectedPromptTokens,
-            ...(knownTaskIds ? { knownTaskIds } : {}),
-            startedAtMs: prefillStartedAt,
-            onProgress: (snapshot) => {
-              lastPrefillSnapshot = snapshot
-              config.onMessage?.(createChatPrefillProgressMessage({ messageId: assistantMsgId, ...snapshot }))
-            },
-            onComplete: (final) => {
-              prefillMeasurement = final
-              prefillIdentity = final
-            },
-            ...(signal ? { signal } : {}),
-          })
+        if (progressInfo) {
+          const onPrefillProgress = (snapshot: PrefillProgressSnapshot) => {
+            lastPrefillSnapshot = snapshot
+            config.onMessage?.(createChatPrefillProgressMessage({ messageId: assistantMsgId, ...snapshot }))
+          }
+          const onPrefillComplete = (final: PrefillProgressFinal) => {
+            prefillMeasurement = final
+            prefillIdentity = final
+          }
+          if (progressInfo.source === 'slots') {
+            // Snapshot the engine's known task ids BEFORE the request is sent:
+            // the slot that gains a new id_task afterwards is ours. Identity
+            // tracking replaces the prompt-size guess, which is ambiguous with
+            // multiple parallel slots (llama.cpp --parallel >= 2).
+            const knownTaskIds = await fetchKnownTaskIds(progressInfo.baseUrl, signal)
+            prefillStartedAt = Date.now()
+            stopPrefillProgress = startPrefillProgressPolling({
+              serverBaseUrl: progressInfo.baseUrl,
+              expectedPromptTokens,
+              ...(knownTaskIds ? { knownTaskIds } : {}),
+              startedAtMs: prefillStartedAt,
+              onProgress: onPrefillProgress,
+              onComplete: onPrefillComplete,
+              ...(signal ? { signal } : {}),
+            })
+          } else {
+            // Snapshot what is already reading BEFORE the request is sent
+            // (busy slots in batch mode, the live block's prompt_total in
+            // solo mode): it belongs to other in-flight requests. Strata
+            // exposes no request id, so identity rests on this snapshot plus
+            // the size heuristic, the claim registry and the prompt_tokens
+            // guard.
+            const busySnapshot = await fetchStrataBusySnapshot(progressInfo.baseUrl, progressInfo.apiKey, signal)
+            prefillStartedAt = Date.now()
+            stopPrefillProgress = startStrataPrefillProgressPolling({
+              serverBaseUrl: progressInfo.baseUrl,
+              expectedPromptTokens,
+              ...(progressInfo.apiKey !== undefined ? { apiKey: progressInfo.apiKey } : {}),
+              ...(busySnapshot?.busySlots ? { knownBusySlots: busySnapshot.busySlots } : {}),
+              ...(busySnapshot?.soloBusyTotal !== undefined ? { knownSoloBusyTotal: busySnapshot.soloBusyTotal } : {}),
+              startedAtMs: prefillStartedAt,
+              onProgress: onPrefillProgress,
+              onComplete: onPrefillComplete,
+              ...(signal ? { signal } : {}),
+            })
+          }
         }
 
         attemptResult = await consumeStreamGenerator(streamGen, async (event) => {
@@ -982,7 +1008,7 @@ export async function runTopLevelAgentLoop(
             prefillMeasurement = {
               processedTokens: lastPrefillSnapshot.processedTokens,
               prefillTimeMs: Math.max(0, Date.now() - prefillStartedAt),
-              slotId: lastPrefillSnapshot.slotId,
+              ...(lastPrefillSnapshot.slotId !== undefined ? { slotId: lastPrefillSnapshot.slotId } : {}),
               ...(lastPrefillSnapshot.taskId !== undefined ? { taskId: lastPrefillSnapshot.taskId } : {}),
             }
             prefillIdentity ??= prefillMeasurement

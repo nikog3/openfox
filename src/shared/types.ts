@@ -851,6 +851,7 @@ export type LlmBackend =
   | 'sglang'
   | 'ollama'
   | 'llamacpp'
+  | 'strata'
   | 'lmstudio'
   | 'unsloth'
   | 'opencode-go'

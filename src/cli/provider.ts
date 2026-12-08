@@ -18,6 +18,7 @@ const BACKEND_OPTIONS = [
   { value: 'sglang', label: 'SGLang' },
   { value: 'ollama', label: 'Ollama' },
   { value: 'llamacpp', label: 'llama.cpp' },
+  { value: 'strata', label: 'Strata' },
   { value: 'openai', label: 'OpenAI' },
   { value: 'anthropic', label: 'Anthropic' },
 ]
@@ -191,7 +192,7 @@ export async function runProviderAdd(mode: Mode): Promise<void> {
   }
 
   // Is this a local provider?
-  const localBackends = new Set(['vllm', 'sglang', 'ollama', 'llamacpp', 'opencode-go'])
+  const localBackends = new Set(['vllm', 'sglang', 'ollama', 'llamacpp', 'strata', 'opencode-go'])
   const defaultIsLocal = localBackends.has(backend as string)
   const isLocalChoice = await select({
     message: cliT({ en: 'Is this a local provider?', fr: 'S’agit-il d’un fournisseur local ?' }),

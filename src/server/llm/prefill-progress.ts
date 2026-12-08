@@ -40,8 +40,8 @@ export interface PrefillProgressSnapshot {
   speedTps?: number
   /** Cumulative average prefill speed in tokens/sec over the work done since the first observation, when measurable. */
   avgTps?: number
-  /** The engine slot handling the request (llama.cpp slot id). */
-  slotId: number
+  /** The engine slot handling the request (llama.cpp slot id / Strata slot index). Absent in solo mode. */
+  slotId?: number
   /** The engine task id of the request (llama.cpp id_task), when reported. */
   taskId?: number
   /** Prompt tokens served from the KV cache, when reported by the engine. */
@@ -65,8 +65,8 @@ export interface PrefillProgressSample {
 export interface PrefillProgressFinal {
   processedTokens: number
   prefillTimeMs: number
-  /** The engine slot that handled the request (llama.cpp slot id). */
-  slotId: number
+  /** The engine slot that handled the request (llama.cpp slot id / Strata slot index). Absent in solo mode. */
+  slotId?: number
   /** The engine task id of the request (llama.cpp id_task), when reported. */
   taskId?: number
 }
@@ -299,14 +299,18 @@ export function selectPrefillSlot(
 }
 
 /**
- * Pick the candidate slot closest to the expected prompt size.
- * Returns null when two candidates are both close enough to the expected
- * size to be indistinguishable.
+ * Pick the candidate closest to the expected prompt size — the shared
+ * disambiguation core used by both the llama.cpp (/slots) and Strata
+ * (/metrics) slot pickers. Returns null when two candidates are both close
+ * enough to the expected size to be indistinguishable.
  */
-function selectByPromptSize(candidates: SlotInfo[], expectedPromptTokens: number): SlotInfo | null {
-  if (candidates.length === 1) return candidates[0] ?? null
+export function selectClosestByPromptSize<T>(
+  candidates: readonly T[],
+  promptTokensOf: (candidate: T) => number,
+  expectedPromptTokens: number,
+): T | null {
   const scored = candidates
-    .map((slot) => ({ slot, distance: Math.abs(slot.n_prompt_tokens - expectedPromptTokens) }))
+    .map((candidate) => ({ candidate, distance: Math.abs(promptTokensOf(candidate) - expectedPromptTokens) }))
     .sort((a, b) => a.distance - b.distance)
   const best = scored[0]
   const runnerUp = scored[1]
@@ -314,20 +318,68 @@ function selectByPromptSize(candidates: SlotInfo[], expectedPromptTokens: number
   if (runnerUp && Math.abs(runnerUp.distance - best.distance) <= expectedPromptTokens * MATCH_TOLERANCE) {
     return null
   }
-  return best.slot
+  return best.candidate
+}
+
+function selectByPromptSize(candidates: SlotInfo[], expectedPromptTokens: number): SlotInfo | null {
+  if (candidates.length === 1) return candidates[0] ?? null
+  return selectClosestByPromptSize(candidates, (slot) => slot.n_prompt_tokens, expectedPromptTokens)
 }
 
 /**
- * Compute a progress snapshot for a busy slot. The percentage covers the
- * uncached remainder of the caller-known prompt total, so warm prefills
- * advance 0→100 over the real work and the engine's rolling n_prompt_tokens
- * never inflates the number. The live speed (and thus the ETA) is derived
- * from a sliding window of samples — the oldest sample within
- * SPEED_WINDOW_MS is the baseline — so a single stalled poll cannot spike
- * the number, and the first snapshot of a call carries no speed/ETA.
- * avgTps is the cumulative average over the work done since the first
- * observation (not the call start), so a warm prefill's instantly-done
- * KV-cached head does not inflate it.
+ * Compute a progress snapshot from raw token counts — the shared core used by
+ * both the llama.cpp (/slots) and Strata (/metrics) pollers. The percentage
+ * covers the work (the uncached remainder of the prompt total), so warm
+ * prefills advance 0→100 over the real work and the engine's rolling prompt
+ * total never inflates the number. The live speed (and thus the ETA) is
+ * derived from a sliding window of samples — the oldest sample within
+ * SPEED_WINDOW_MS is the baseline — so a single stalled poll cannot spike the
+ * number, and the first snapshot of a call carries no speed/ETA. avgTps is
+ * the cumulative average over the work done since the first observation
+ * (not the call start), so a warm prefill's instantly-done KV-cached head
+ * does not inflate it.
+ */
+export function computeSnapshotFromCounts(
+  promptTokens: number,
+  workTokens: number,
+  doneTokens: number,
+  samples: readonly PrefillProgressSample[],
+  now: number,
+  firstSample?: PrefillProgressSample,
+  slotId?: number,
+  extra?: { taskId?: number; cachedTokens?: number },
+): PrefillProgressSnapshot {
+  const percent = workTokens > 0 ? Math.min(100, Math.round((doneTokens / workTokens) * 100)) : 100
+  let speedTps: number | undefined
+  let etaSeconds: number | undefined
+  const baseline = samples.find((s) => s.at >= now - SPEED_WINDOW_MS)
+  if (baseline && doneTokens > baseline.processedTokens && now > baseline.at) {
+    speedTps = (doneTokens - baseline.processedTokens) / ((now - baseline.at) / 1000)
+    const remaining = workTokens - doneTokens
+    if (speedTps > 0 && remaining > 0) {
+      etaSeconds = remaining / speedTps
+    }
+  }
+  let avgTps: number | undefined
+  if (firstSample && doneTokens > firstSample.processedTokens && now > firstSample.at) {
+    avgTps = Math.round((doneTokens - firstSample.processedTokens) / ((now - firstSample.at) / 1000))
+  }
+  return {
+    promptTokens,
+    processedTokens: doneTokens,
+    percent,
+    ...(speedTps !== undefined ? { speedTps: Math.round(speedTps) } : {}),
+    ...(etaSeconds !== undefined ? { etaSeconds: Math.ceil(etaSeconds) } : {}),
+    ...(avgTps !== undefined ? { avgTps } : {}),
+    ...(slotId !== undefined ? { slotId } : {}),
+    ...(extra?.taskId !== undefined ? { taskId: extra.taskId } : {}),
+    ...(extra?.cachedTokens !== undefined ? { cachedTokens: extra.cachedTokens } : {}),
+  }
+}
+
+/**
+ * Compute a progress snapshot for a busy llama.cpp slot. See
+ * computeSnapshotFromCounts for the speed/ETA semantics.
  */
 export function computePrefillSnapshot(
   slot: SlotInfo,
@@ -336,34 +388,115 @@ export function computePrefillSnapshot(
   now: number,
   firstSample?: PrefillProgressSample,
 ): PrefillProgressSnapshot {
-  const work = slotWork(slot, expectedPromptTokens)
-  const done = slotDone(slot, expectedPromptTokens)
-  const percent = work > 0 ? Math.min(100, Math.round((done / work) * 100)) : 100
-  let speedTps: number | undefined
-  let etaSeconds: number | undefined
-  const baseline = samples.find((s) => s.at >= now - SPEED_WINDOW_MS)
-  if (baseline && done > baseline.processedTokens && now > baseline.at) {
-    speedTps = (done - baseline.processedTokens) / ((now - baseline.at) / 1000)
-    const remaining = work - done
-    if (speedTps > 0 && remaining > 0) {
-      etaSeconds = remaining / speedTps
+  return computeSnapshotFromCounts(
+    slotTotal(slot, expectedPromptTokens),
+    slotWork(slot, expectedPromptTokens),
+    slotDone(slot, expectedPromptTokens),
+    samples,
+    now,
+    firstSample,
+    slot.id,
+    {
+      ...(slot.id_task !== undefined ? { taskId: slot.id_task } : {}),
+      ...(slot.n_prompt_tokens_cache !== undefined ? { cachedTokens: slot.n_prompt_tokens_cache } : {}),
+    },
+  )
+}
+
+/**
+ * Record one observation in the sliding speed window and return the first
+ * sample of the call (set on the first observation) — the shared sample
+ * bookkeeping used by both the llama.cpp (/slots) and Strata (/metrics)
+ * pollers. Samples older than SPEED_WINDOW_MS are dropped so a single
+ * stalled poll cannot spike the live speed.
+ */
+export function recordProgressSample(
+  samples: PrefillProgressSample[],
+  firstSample: PrefillProgressSample | undefined,
+  processedTokens: number,
+  now: number,
+): PrefillProgressSample {
+  const first = firstSample ?? { processedTokens, at: now }
+  samples.push({ processedTokens, at: now })
+  while (samples.length > 0 && (samples[0]?.at ?? now) < now - SPEED_WINDOW_MS) {
+    samples.shift()
+  }
+  return first
+}
+
+export interface PrefillPollLoopOptions<T> {
+  /** Endpoint URL to poll. */
+  url: string
+  /** Extra request headers (e.g. Bearer auth), when the endpoint requires them. */
+  headers?: Record<string, string>
+  /** Poll interval in ms. */
+  intervalMs: number
+  /** Stop after this many consecutive poll failures. */
+  maxFailures: number
+  /** Abort signal — the loop stops when it fires. */
+  signal?: AbortSignal
+  /** Fetch implementation override (tests). */
+  fetchImpl?: typeof fetch
+  /** Called once when the loop stops, to release per-poller resources (slot/task claims). */
+  onStop?: () => void
+  /** Handle one successfully-parsed payload; may call stop() to end the loop. */
+  onPayload: (data: T, stop: () => void) => void
+}
+
+/**
+ * Shared poll-loop mechanics for the prefill progress pollers: fetch the
+ * endpoint on an interval, reset the failure counter on a successful poll,
+ * stop on abort or after maxFailures consecutive failures, and reschedule
+ * until stopped. The first poll is immediate — a fast (warm) prefill can
+ * finish before the first interval tick.
+ */
+export function startPrefillPollLoop<T>(options: PrefillPollLoopOptions<T>): () => void {
+  const fetchImpl = options.fetchImpl ?? fetch
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let failures = 0
+
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
+    options.onStop?.()
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
     }
   }
-  let avgTps: number | undefined
-  if (firstSample && done > firstSample.processedTokens && now > firstSample.at) {
-    avgTps = Math.round((done - firstSample.processedTokens) / ((now - firstSample.at) / 1000))
+
+  const poll = async (): Promise<void> => {
+    if (stopped) return
+    try {
+      const res = await fetchImpl(options.url, {
+        ...(options.headers ? { headers: options.headers } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      })
+      if (stopped) return
+      if (!res.ok) throw new Error(`poll failed: HTTP ${res.status}`)
+      const data = (await res.json()) as T
+      failures = 0
+      options.onPayload(data, stop)
+    } catch {
+      if (options.signal?.aborted) {
+        stop()
+        return
+      }
+      failures += 1
+      if (failures >= options.maxFailures) {
+        stop()
+        return
+      }
+    }
+    if (!stopped) {
+      timer = setTimeout(poll, options.intervalMs)
+    }
   }
-  return {
-    promptTokens: slotTotal(slot, expectedPromptTokens),
-    processedTokens: done,
-    percent,
-    ...(speedTps !== undefined ? { speedTps: Math.round(speedTps) } : {}),
-    ...(etaSeconds !== undefined ? { etaSeconds: Math.ceil(etaSeconds) } : {}),
-    ...(avgTps !== undefined ? { avgTps } : {}),
-    slotId: slot.id,
-    ...(slot.id_task !== undefined ? { taskId: slot.id_task } : {}),
-    ...(slot.n_prompt_tokens_cache !== undefined ? { cachedTokens: slot.n_prompt_tokens_cache } : {}),
-  }
+
+  void poll()
+  options.signal?.addEventListener('abort', stop, { once: true })
+  return stop
 }
 
 /**
@@ -377,35 +510,22 @@ export function startPrefillProgressPolling(options: PrefillProgressOptions): ()
   const fetchImpl = options.fetchImpl ?? fetch
   const url = `${stripVersionPrefix(options.serverBaseUrl).replace(/\/+$/, '')}/slots`
   const startedAt = options.startedAtMs ?? Date.now()
-  let stopped = false
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let failures = 0
   const samples: PrefillProgressSample[] = []
   let lastSlotId: number | undefined
   let myTaskId: number | undefined
   let firstSample: PrefillProgressSample | undefined
   const claims = claimedTaskIdsFor(options.serverBaseUrl)
 
-  const stop = (): void => {
-    if (stopped) return
-    stopped = true
-    if (myTaskId !== undefined) claims.delete(myTaskId)
-    if (timer) {
-      clearTimeout(timer)
-      timer = null
-    }
-  }
-
-  const poll = async (): Promise<void> => {
-    if (stopped) return
-    try {
-      const res = await fetchImpl(url, {
-        ...(options.signal ? { signal: options.signal } : {}),
-      })
-      if (stopped) return
-      if (!res.ok) throw new Error(`slots endpoint returned ${res.status}`)
-      const data = (await res.json()) as SlotInfo[]
-      failures = 0
+  return startPrefillPollLoop<SlotInfo[]>({
+    url,
+    intervalMs,
+    maxFailures,
+    ...(options.signal ? { signal: options.signal } : {}),
+    fetchImpl,
+    onStop: () => {
+      if (myTaskId !== undefined) claims.delete(myTaskId)
+    },
+    onPayload: (data, stop) => {
       const slots = Array.isArray(data) ? data : []
       const knownTaskIds = options.knownTaskIds
       const otherClaims = new Set(claims)
@@ -419,11 +539,7 @@ export function startPrefillProgressPolling(options: PrefillProgressOptions): ()
         lastSlotId = slot.id
         const now = Date.now()
         const done = slotDone(slot, options.expectedPromptTokens)
-        if (firstSample === undefined) firstSample = { processedTokens: done, at: now }
-        samples.push({ processedTokens: done, at: now })
-        while (samples.length > 0 && (samples[0]?.at ?? now) < now - SPEED_WINDOW_MS) {
-          samples.shift()
-        }
+        firstSample = recordProgressSample(samples, firstSample, done, now)
         options.onProgress(computePrefillSnapshot(slot, options.expectedPromptTokens, samples, now, firstSample))
       } else {
         // A tracked slot that is no longer busy has finished prefilling (the
@@ -488,26 +604,6 @@ export function startPrefillProgressPolling(options: PrefillProgressOptions): ()
           }
         }
       }
-    } catch {
-      if (options.signal?.aborted) {
-        stop()
-        return
-      }
-      failures += 1
-      if (failures >= maxFailures) {
-        stop()
-        return
-      }
-    }
-    if (!stopped) {
-      timer = setTimeout(poll, intervalMs)
-    }
-  }
-
-  // The first poll is immediate: a fast (warm) prefill can finish before the
-  // first interval tick, and the just-finished adoption below needs an
-  // early observation to catch it.
-  void poll()
-  options.signal?.addEventListener('abort', stop, { once: true })
-  return stop
+    },
+  })
 }

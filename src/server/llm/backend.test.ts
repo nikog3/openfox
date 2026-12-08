@@ -99,6 +99,24 @@ describe('backend', () => {
       expect(caps.usesMaxCompletionTokens).toBe(false)
     })
 
+    it('returns correct capabilities for strata', () => {
+      const caps = getBackendCapabilities('strata')
+      expect(caps.supportsChatTemplateKwargs).toBe(false)
+      expect(caps.supportsTopK).toBe(true)
+      expect(caps.routesEffortViaChatTemplateKwargs).toBe(true)
+      expect(caps.usesMaxCompletionTokens).toBe(false)
+      expect(caps.exposesSlotProgress).toBe(false)
+      expect(caps.exposesMetricsProgress).toBe(true)
+    })
+
+    it('exposes slot progress only for llama.cpp-like backends', () => {
+      expect(getBackendCapabilities('llamacpp').exposesSlotProgress).toBe(true)
+      expect(getBackendCapabilities('lmstudio').exposesSlotProgress).toBe(true)
+      expect(getBackendCapabilities('llamacpp').exposesMetricsProgress).toBe(false)
+      expect(getBackendCapabilities('lmstudio').exposesMetricsProgress).toBe(false)
+      expect(getBackendCapabilities('strata').exposesSlotProgress).toBe(false)
+    })
+
     it('returns vllm-like capabilities for unknown', () => {
       const caps = getBackendCapabilities('unknown')
       expect(caps.supportsChatTemplateKwargs).toBe(true)
@@ -130,6 +148,7 @@ describe('backend', () => {
         sglang: 'SGLang',
         ollama: 'Ollama',
         llamacpp: 'llama.cpp',
+        strata: 'Strata',
         lmstudio: 'LM Studio',
         unsloth: 'Unsloth Studio',
         'opencode-go': 'OpenCode Go',
