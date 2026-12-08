@@ -483,6 +483,145 @@ describe('startStrataPrefillProgressPolling', () => {
     }
   })
 
+  it('counts cached tokens toward progress when the live block reuses the prompt prefix', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          live: { state: 'reading', prompt_tokens: 20000, reused: 15000, slots: [readingSlot(0, 20000, 0)] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          live: { state: 'reading', prompt_tokens: 20000, reused: 15000, slots: [readingSlot(0, 20000, 2500)] },
+        }),
+      )
+    const onProgress = vi.fn()
+    const stop = startStrataPrefillProgressPolling({
+      serverBaseUrl: 'http://strata-reused-1.test/v1',
+      expectedPromptTokens: 20000,
+      onProgress,
+      intervalMs: 100,
+      fetchImpl,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(onProgress).toHaveBeenCalledTimes(2)
+      expect(onProgress.mock.calls[0]?.[0]).toMatchObject({
+        promptTokens: 20000,
+        processedTokens: 15000,
+        percent: 75,
+        slotId: 0,
+      })
+      expect(onProgress.mock.calls[1]?.[0]).toMatchObject({ processedTokens: 17500, percent: 88 })
+    } finally {
+      stop()
+    }
+  })
+
+  it('ignores live.reused when the live block belongs to another request', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          live: { state: 'generating', prompt_tokens: 99000, reused: 90000, slots: [readingSlot(0, 20000, 0)] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          live: { state: 'generating', prompt_tokens: 99000, reused: 90000, slots: [readingSlot(0, 20000, 5000)] },
+        }),
+      )
+    const onProgress = vi.fn()
+    const stop = startStrataPrefillProgressPolling({
+      serverBaseUrl: 'http://strata-reused-2.test/v1',
+      expectedPromptTokens: 20000,
+      onProgress,
+      intervalMs: 100,
+      fetchImpl,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(onProgress).toHaveBeenCalledTimes(2)
+      expect(onProgress.mock.calls[0]?.[0]).toMatchObject({ processedTokens: 0 })
+      expect(onProgress.mock.calls[1]?.[0]).toMatchObject({ processedTokens: 5000 })
+    } finally {
+      stop()
+    }
+  })
+
+  it('ignores live.reused when the reading live block is a different slot', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          live: {
+            state: 'reading',
+            prompt_tokens: 30000,
+            reused: 25000,
+            slots: [readingSlot(0, 20000, 0), readingSlot(1, 30000, 1000)],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          live: {
+            state: 'reading',
+            prompt_tokens: 30000,
+            reused: 25000,
+            slots: [readingSlot(0, 20000, 2500), readingSlot(1, 30000, 1000)],
+          },
+        }),
+      )
+    const onProgress = vi.fn()
+    const stop = startStrataPrefillProgressPolling({
+      serverBaseUrl: 'http://strata-reused-3.test/v1',
+      expectedPromptTokens: 20000,
+      onProgress,
+      intervalMs: 100,
+      fetchImpl,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(onProgress).toHaveBeenCalledTimes(2)
+      expect(onProgress.mock.calls[0]?.[0]).toMatchObject({ processedTokens: 0, slotId: 0 })
+      expect(onProgress.mock.calls[1]?.[0]).toMatchObject({ processedTokens: 2500, slotId: 0 })
+    } finally {
+      stop()
+    }
+  })
+
+  it('counts cached tokens toward progress in solo mode', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ live: { state: 'reading', prompt_read: 0, prompt_total: 20000, reused: 15000 } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ live: { state: 'reading', prompt_read: 2500, prompt_total: 20000, reused: 15000 } }),
+      )
+    const onProgress = vi.fn()
+    const stop = startStrataPrefillProgressPolling({
+      serverBaseUrl: 'http://strata-reused-4.test/v1',
+      expectedPromptTokens: 20000,
+      onProgress,
+      intervalMs: 100,
+      fetchImpl,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(onProgress).toHaveBeenCalledTimes(2)
+      expect(onProgress.mock.calls[0]?.[0]).toMatchObject({ promptTokens: 20000, processedTokens: 15000, percent: 75 })
+      expect(onProgress.mock.calls[1]?.[0]).toMatchObject({ processedTokens: 17500, percent: 88 })
+    } finally {
+      stop()
+    }
+  })
+
   it('polls the version-stripped root /metrics', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => metricsResponse([idleSlot(0)]))
     const stop = startStrataPrefillProgressPolling({

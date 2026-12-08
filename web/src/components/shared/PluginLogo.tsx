@@ -13,6 +13,7 @@ const BUILTIN_PROVIDER_LOGOS: Record<string, string> = {
   ollama: '/assets/providers/ollama.webp',
   vllm: '/assets/providers/vllm.png',
   unsloth: '/assets/providers/unsloth.png',
+  strata: '/assets/providers/strata.svg',
 }
 
 export function findPluginLogoForProvider(

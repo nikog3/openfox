@@ -383,6 +383,7 @@ describe('ProviderModal - thinkingLevel persistence', () => {
 
   it.each([
     ['Ollama', 'ollama'],
+    ['Strata', 'strata'],
     ['Other', 'unknown'],
   ])('clears preset adapters when switching to %s', async (engineName, expectedBackend) => {
     vi.stubGlobal(
@@ -486,6 +487,27 @@ describe('ProviderModal - thinkingLevel persistence', () => {
     const nameInput = document.body.querySelector('input[placeholder="My LLM Server"]') as HTMLInputElement
     expect(urlInput.value).toBe('http://localhost:8888')
     expect(nameInput.value).toBe('Unsloth')
+  })
+
+  it('prefills Strata URL and name when its card is clicked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/provider-presets')) return jsonResponse({ presets: [] })
+        return jsonResponse({ models: [] })
+      }),
+    )
+
+    await renderProviderModal({ initialStep: undefined }, 100)
+
+    buttonByText('Strata')?.click()
+    await tick(0)
+
+    const urlInput = document.body.querySelector('[data-testid="provider-modal-url"]') as HTMLInputElement
+    const nameInput = document.body.querySelector('input[placeholder="My LLM Server"]') as HTMLInputElement
+    expect(urlInput.value).toBe('http://localhost:8080')
+    expect(nameInput.value).toBe('Strata')
   })
 
   it('disables reasoning messages when auto-config detects a rejected history field', async () => {

@@ -14,9 +14,14 @@ import {
  *
  * Strata reports a `live` block with per-slot state ("idle" | "reading" |
  * "decoding") and, while a slot reads its prompt, `prompt_read` advancing
- * against `prompt_tokens`. Unlike llama.cpp's /slots, Strata does not expose
- * a request id, so slot identity relies on the same fail-safe stack as the
- * size heuristic in prefill-progress.ts, hardened for concurrent sessions:
+ * against `prompt_tokens`. `prompt_read` only counts tokens read from
+ * storage — the cached head of the prompt is reported separately as the
+ * live block's `reused` count, so progress is `prompt_read + reused` (a
+ * session prompt is almost fully reused, and prompt_read alone would sit
+ * near zero for the whole prefill). Unlike llama.cpp's /slots, Strata does
+ * not expose a request id, so slot identity relies on the same fail-safe
+ * stack as the size heuristic in prefill-progress.ts, hardened for
+ * concurrent sessions:
  *
  * - the caller snapshots what is already reading BEFORE sending the request
  *   (busy slots in batch mode, the live block's prompt_total in solo mode —
@@ -235,6 +240,21 @@ function strataSlotIsPlausible(slot: StrataSlotView, expectedPromptTokens: numbe
   return Math.abs((slot.prompt_tokens ?? 0) - expectedPromptTokens) <= expectedPromptTokens * ADOPTION_TOLERANCE
 }
 
+/**
+ * Prompt tokens the live block serves from the cache (live.reused). Strata's
+ * slot prompt_read only counts tokens read from storage, so on a cache hit
+ * (the common case — a session prompt is almost fully reused) it stays near
+ * zero while the prefill is nearly done; the cached head must be added to
+ * the progress. The live block belongs to the tracked slot only while it is
+ * reading that slot's prompt size — otherwise the reused count belongs to a
+ * concurrent request and must not leak into this progress.
+ */
+function liveReusedForSlot(live: StrataLiveMetrics, slotPromptTokens: number): number {
+  if (live.state !== 'reading') return 0
+  if (live.prompt_tokens !== slotPromptTokens) return 0
+  return typeof live.reused === 'number' && live.reused > 0 ? live.reused : 0
+}
+
 interface TrackedSlot {
   index: number
   promptTokens: number
@@ -281,7 +301,7 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
     stop()
   }
 
-  const pollBatch = (slots: StrataSlotView[], stop: () => void): void => {
+  const pollBatch = (live: StrataLiveMetrics, slots: StrataSlotView[], stop: () => void): void => {
     if (tracked) {
       const slot = slots.find((s) => s.slot === tracked?.index)
       if (!slot) {
@@ -297,7 +317,7 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
         return
       }
       const total = Math.max(options.expectedPromptTokens, slot.prompt_tokens ?? promptTokens)
-      const done = Math.min(slot.prompt_read ?? 0, total)
+      const done = Math.min((slot.prompt_read ?? 0) + liveReusedForSlot(live, promptTokens), total)
       if (slot.state === 'reading') {
         emit(total, done, slot.slot)
         return
@@ -311,12 +331,16 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
     tracked = { index: selected.slot, promptTokens: selected.prompt_tokens ?? 0 }
     claims.add(tracked.index)
     const total = Math.max(options.expectedPromptTokens, tracked.promptTokens)
-    emit(total, Math.min(selected.prompt_read ?? 0, total), tracked.index)
+    const done = Math.min((selected.prompt_read ?? 0) + liveReusedForSlot(live, selected.prompt_tokens ?? 0), total)
+    emit(total, done, tracked.index)
   }
 
   const pollSolo = (live: StrataLiveMetrics, stop: () => void): void => {
     const promptRead = typeof live.prompt_read === 'number' ? live.prompt_read : undefined
     const promptTotal = typeof live.prompt_total === 'number' ? live.prompt_total : undefined
+    // The live block is the tracked request's own — its cached head counts
+    // toward the progress (prompt_read only covers tokens read from storage).
+    const soloReused = typeof live.reused === 'number' && live.reused > 0 ? live.reused : 0
     if (live.state === 'reading' && promptRead !== undefined && promptTotal !== undefined && promptTotal > 0) {
       if (soloSeen) {
         if (promptTotal !== soloTotal) {
@@ -325,7 +349,7 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
           return
         }
         const total = Math.max(options.expectedPromptTokens, promptTotal)
-        emit(total, Math.min(promptRead, total))
+        emit(total, Math.min(promptRead + soloReused, total))
         return
       }
       if (!soloBusyCleared && promptTotal === options.knownSoloBusyTotal) {
@@ -342,7 +366,7 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
       soloSeen = true
       soloTotal = promptTotal
       const total = Math.max(options.expectedPromptTokens, promptTotal)
-      emit(total, Math.min(promptRead, total))
+      emit(total, Math.min(promptRead + soloReused, total))
       return
     }
     // The state left "reading": the pre-request block is gone, a new one may
@@ -368,7 +392,7 @@ export function startStrataPrefillProgressPolling(options: StrataPrefillProgress
       if (!live) return
       const slots = live.slots
       if (Array.isArray(slots)) {
-        pollBatch(slots, stop)
+        pollBatch(live, slots, stop)
       } else {
         pollSolo(live, stop)
       }

@@ -94,6 +94,7 @@ export default tseslint.config(
           'OpenFox',
           'OpenAI',
           'GitHub',
+          'Strata',
           '/home/user/projects',
           'feature/my-branch',
           'npm run dev',

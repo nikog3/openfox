@@ -25,7 +25,14 @@ import { useProviders } from '../../hooks/useProviders'
 import { usePlugins } from '../../hooks/usePlugins'
 import { PluginLogo, findPluginLogoForProvider } from './PluginLogo'
 
-const COMMON_PORTS = [8080, 11434, 8000, 1234, 8888]
+const LOCAL_ENGINES: ReadonlyArray<{ name: string; backend: string; port: number }> = [
+  { name: 'Strata', backend: 'strata', port: 8080 },
+  { name: 'llama.cpp', backend: 'llamacpp', port: 8080 },
+  { name: 'Ollama', backend: 'ollama', port: 11434 },
+  { name: 'vLLM', backend: 'vllm', port: 8000 },
+  { name: 'LM Studio', backend: 'lmstudio', port: 1234 },
+  { name: 'Unsloth', backend: 'unsloth', port: 8888 },
+]
 
 interface ProviderPreset {
   id: string
@@ -1581,6 +1588,33 @@ export function ProviderModal({
                       </button>
                     )
                   })}
+                  {LOCAL_ENGINES.map((engine) => {
+                    const logo = findPluginLogoForProvider({ backend: engine.backend, name: engine.name }, plugins)
+                    return (
+                      <button
+                        key={engine.name}
+                        type="button"
+                        onClick={() => {
+                          setFormName(engine.name)
+                          setFormUrl(`http://localhost:${engine.port}`)
+                          setFormBackend(engine.backend)
+                          setFormIsLocal(true)
+                          setFormAuthAdapter(undefined)
+                          setFormTransportAdapter(undefined)
+                          setFetchError(null)
+                          resetStep2()
+                        }}
+                        className={`flex-1 min-w-fit px-2.5 py-2 whitespace-nowrap rounded border text-center text-sm inline-flex items-center justify-center gap-1.5 transition-colors ${
+                          formBackend === engine.backend
+                            ? 'border-accent-primary bg-accent-primary/10 text-accent-primary'
+                            : 'border-border hover:border-text-muted text-text-secondary'
+                        }`}
+                      >
+                        {logo && <PluginLogo icon={logo} className="w-4 h-4" />}
+                        <span>{engine.name}</span>
+                      </button>
+                    )
+                  })}
                   <button
                     key="other"
                     type="button"
@@ -1600,47 +1634,6 @@ export function ProviderModal({
                   >
                     {t({ en: 'Other', fr: 'Autre' })}
                   </button>
-                  {COMMON_PORTS.map((port) => {
-                    const backendMap: Record<number, string> = {
-                      8000: 'vllm',
-                      11434: 'ollama',
-                      8080: 'llamacpp',
-                      1234: 'lmstudio',
-                      8888: 'unsloth',
-                    }
-                    const nameMap: Record<number, string> = {
-                      8000: 'vLLM',
-                      11434: 'Ollama',
-                      8080: 'llama.cpp',
-                      1234: 'LM Studio',
-                      8888: 'Unsloth',
-                    }
-                    const logo = findPluginLogoForProvider({ backend: backendMap[port], name: nameMap[port] }, plugins)
-                    return (
-                      <button
-                        key={port}
-                        type="button"
-                        onClick={() => {
-                          setFormName(nameMap[port] ?? '')
-                          setFormUrl(`http://localhost:${port}`)
-                          setFormBackend(backendMap[port] ?? '')
-                          setFormIsLocal(true)
-                          setFormAuthAdapter(undefined)
-                          setFormTransportAdapter(undefined)
-                          setFetchError(null)
-                          resetStep2()
-                        }}
-                        className={`flex-1 min-w-fit px-2.5 py-2 whitespace-nowrap rounded border text-center text-sm inline-flex items-center justify-center gap-1.5 transition-colors ${
-                          formBackend === backendMap[port]
-                            ? 'border-accent-primary bg-accent-primary/10 text-accent-primary'
-                            : 'border-border hover:border-text-muted text-text-secondary'
-                        }`}
-                      >
-                        {logo && <PluginLogo icon={logo} className="w-4 h-4" />}
-                        <span>{nameMap[port] ?? `localhost:${port}`}</span>
-                      </button>
-                    )
-                  })}
                 </div>
               </div>
 
