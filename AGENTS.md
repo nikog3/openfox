@@ -33,6 +33,13 @@ OpenFox is a local-LLM-first agentic coding assistant. It provides:
 
 ## Build, Lint, Test Commands
 
+**Important:** Use appropriate timeouts for long-running commands. Test suites and builds can take several minutes, especially in loaded environments. Recommended timeouts:
+
+- `npm run build`: 540000ms (9 minutes)
+- `npm run test:unit`: 1800000ms (30 minutes)
+- `npm run test`: 2700000ms (45 minutes)
+- `git commit` (with precommit hooks): 1800000ms (30 minutes)
+
 ### From Root
 
 ```bash
