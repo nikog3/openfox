@@ -395,7 +395,7 @@ export function HomePage() {
         <div className="space-y-3">
           {sortedProjects.map((project) => (
             <div key={project.id} className="bg-bg-secondary border border-border rounded-lg overflow-hidden">
-              <div className="p-3 md:p-4 flex items-center justify-between gap-2">
+              <div className="p-3 md:p-4 flex flex-wrap items-center gap-2">
                 <Link
                   href={`/p/${project.id}`}
                   className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity flex-1 min-w-0"
@@ -407,7 +407,7 @@ export function HomePage() {
                   )}
                   <span className="text-text-primary font-semibold truncate">{project.name}</span>
                 </Link>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap w-full md:w-auto order-3 md:order-2">
                   <ProjectGitBadge gitStatus={project.gitStatus} />
                   <Button
                     variant="secondary"
@@ -423,7 +423,7 @@ export function HomePage() {
                   </Button>
                   <Link
                     href={`/p/${project.id}/new`}
-                    className="rounded font-medium transition-colors bg-accent-primary/25 text-text-primary hover:bg-accent-primary/40 px-1.5 py-1 text-xs"
+                    className="rounded font-medium transition-colors bg-accent-primary/25 text-text-primary hover:bg-accent-primary/40 px-1.5 py-1 text-xs whitespace-nowrap shrink-0"
                   >
                     {t({ en: '+ New Session', fr: '+ Nouvelle session' })}
                   </Link>
@@ -431,7 +431,7 @@ export function HomePage() {
                 <button
                   type="button"
                   onClick={() => setProjectToDelete({ id: project.id, name: project.name })}
-                  className="p-1.5 rounded text-text-muted hover:text-accent-error hover:bg-accent-error/10 transition-colors"
+                  className="p-1.5 rounded text-text-muted hover:text-accent-error hover:bg-accent-error/10 transition-colors order-2 md:order-3"
                   title={t({ en: 'Delete project', fr: 'Supprimer le projet' })}
                 >
                   <TrashIcon className="w-4 h-4" />
