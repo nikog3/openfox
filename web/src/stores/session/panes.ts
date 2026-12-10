@@ -152,6 +152,33 @@ export function updatePaneSession(
   return updatePane(state, sessionId, (pane) => (pane.session ? { ...pane, session: updater(pane.session) } : pane))
 }
 
+/** Max panes kept in memory (focused + most-recent cache). */
+export const PANE_CACHE_LIMIT = 5
+
+/**
+ * Panes that can be safely dropped to bound memory: not focused, not open in
+ * the split view, not running, and holding no unanswered client-only prompt
+ * (ask-user / path confirmation). Among them, the `keep - 1` most recently
+ * used (per `recency`, oldest first) survive; the rest are prunable.
+ */
+export function selectPrunablePanes(state: SessionState, recency: string[], keep = PANE_CACHE_LIMIT): string[] {
+  const focused = effectiveFocusedId(state)
+  const open = new Set(state.openSessionIds)
+  const prunable = Object.keys(state.panes).filter(
+    (id) =>
+      id !== focused &&
+      !open.has(id) &&
+      state.panes[id]?.session?.isRunning !== true &&
+      (state.panes[id]?.pendingQuestions.length ?? 0) === 0 &&
+      (state.panes[id]?.pendingPathConfirmations.length ?? 0) === 0,
+  )
+  const keepRecent = Math.max(0, keep - 1)
+  if (prunable.length <= keepRecent) return []
+  const rank = (id: string) => recency.indexOf(id)
+  const sorted = [...prunable].sort((a, b) => rank(a) - rank(b))
+  return sorted.slice(0, sorted.length - keepRecent)
+}
+
 /**
  * Remove a pane. If it was focused, focus the last remaining pane (or clear
  * the focus entirely when no panes are left).

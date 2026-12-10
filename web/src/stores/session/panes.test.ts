@@ -8,6 +8,7 @@ import {
   updatePane,
   replacePane,
   dropPane,
+  selectPrunablePanes,
 } from './panes'
 import type { SessionState, SessionPane } from './types'
 
@@ -153,5 +154,61 @@ describe('pane helpers', () => {
     const next = dropPane(state, 's1')
     expect(next.focusedSessionId).toBeNull()
     expect(next.openSessionIds).toEqual([])
+  })
+})
+
+describe('selectPrunablePanes', () => {
+  it('keeps the focused, split-open, and running panes; prunes the rest beyond the limit', () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `s${i + 1}`)
+    const panes: Record<string, SessionPane> = {}
+    for (const id of ids) panes[id] = emptyPane()
+    panes['s10'] = {
+      ...emptyPane(),
+      session: { ...session('s10')!, isRunning: true } as SessionPane['session'],
+    }
+    const state = makeState({
+      panes,
+      openSessionIds: ['s11'],
+      focusedSessionId: 's12',
+    })
+    const prunable = selectPrunablePanes(state, ids, 5)
+    expect(prunable).not.toContain('s12')
+    expect(prunable).not.toContain('s11')
+    expect(prunable).not.toContain('s10')
+    expect(prunable.length).toBe(5)
+    expect(prunable).toEqual(['s1', 's2', 's3', 's4', 's5'])
+  })
+
+  it('keeps the most recently used panes (recency, oldest first)', () => {
+    const panes: Record<string, SessionPane> = { a: emptyPane(), b: emptyPane(), c: emptyPane() }
+    const state = makeState({ panes, focusedSessionId: 'x' })
+    const prunable = selectPrunablePanes(state, ['b', 'c', 'a'], 2)
+    expect(prunable).toEqual(['b', 'c'])
+  })
+
+  it('returns nothing when under the limit', () => {
+    const state = makeState({ panes: { a: emptyPane(), b: emptyPane() }, focusedSessionId: 'x' })
+    expect(selectPrunablePanes(state, ['a', 'b'], 5)).toEqual([])
+  })
+
+  it('never prunes panes holding unanswered prompts', () => {
+    const withQuestion = {
+      ...emptyPane(),
+      pendingQuestions: [{ callId: 'c1', question: 'q', type: 'confirm' as const, options: [] }],
+    }
+    const withConfirmation = {
+      ...emptyPane(),
+      pendingPathConfirmations: [
+        { callId: 'c2', tool: 'run_command', paths: ['/x'], workdir: '/w', reason: 'outside_workdir' as const },
+      ],
+    }
+    const state = makeState({
+      panes: { a: withQuestion, b: withConfirmation, c: emptyPane() },
+      focusedSessionId: 'x',
+    })
+    const prunable = selectPrunablePanes(state, ['a', 'b', 'c'], 1)
+    expect(prunable).not.toContain('a')
+    expect(prunable).not.toContain('b')
+    expect(prunable).toContain('c')
   })
 })

@@ -2,6 +2,7 @@ import { Component, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { usePlugins } from '../../hooks/usePlugins'
 import { extractScopedValues, isContributionVisible, type PluginActionContext } from './plugin-ui-utils'
 import { invokePluginRpc } from '../../lib/plugin-actions'
+import { setIntervalWhenVisible } from '../../lib/interval'
 import { DeclarativeRenderer } from './DeclarativeRenderer'
 import { usePluginUiStore } from '../../stores/pluginUi'
 import type {
@@ -84,10 +85,10 @@ function useContentSource(
         cancelled = true
       }
     }
-    const timer = window.setInterval(() => void load(), refreshMs)
+    const stop = setIntervalWhenVisible(() => void load(), refreshMs)
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      stop()
     }
   }, [pluginId, method, itemId, refreshMs, providerId, modelId, tabId, sessionId, workdir, projectId, projectName])
 

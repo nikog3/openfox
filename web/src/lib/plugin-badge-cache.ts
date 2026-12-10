@@ -33,6 +33,7 @@ export function fetchBadgeValue(
   const pending = fetcher()
     .then((value) => {
       cache.set(key, { value, ts: Date.now() })
+      scheduleTtlSweep(key, ttlMs)
       return value
     })
     .catch((error: unknown) => {
@@ -41,6 +42,21 @@ export function fetchBadgeValue(
     })
   cache.set(key, { pending, ts: Date.now() })
   return pending
+}
+
+/** Actively delete a successful entry once its TTL has elapsed (not just stale-on-read). */
+function scheduleTtlSweep(key: string, ttlMs: number): void {
+  setTimeout(() => {
+    const entry = cache.get(key)
+    if (entry && entry.value !== undefined && Date.now() - entry.ts >= ttlMs) {
+      cache.delete(key)
+    }
+  }, ttlMs)
+}
+
+/** Test-only: current number of cached keys. */
+export function getBadgeCacheSizeForTest(): number {
+  return cache.size
 }
 
 export function clearBadgeCache(): void {

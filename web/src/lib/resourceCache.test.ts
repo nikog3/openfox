@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearCache,
+  getCacheSizeForTest,
   GRACE_MS,
+  MAX_ENTRIES,
   invalidate,
   load,
   refresh,
@@ -25,6 +27,7 @@ describe('resourceCache', () => {
   })
 
   it('dedupes concurrent loads for the same key into a single fetch', async () => {
+    retain('k')
     const fetcher = vi.fn(async () => 'v1')
     load('k', fetcher)
     load('k', fetcher)
@@ -35,6 +38,7 @@ describe('resourceCache', () => {
   })
 
   it('skips the fetch while fresh and refetches (keeping stale data) once past the window', async () => {
+    retain('k')
     const maxAge = 10_000
     const fetcher = vi.fn(async () => 'v1')
     load('k', fetcher, maxAge)
@@ -59,6 +63,7 @@ describe('resourceCache', () => {
   })
 
   it('refresh keeps old data visible, flips loading, and resolves with new data', async () => {
+    retain('k')
     const fetcher = vi.fn(async () => 'v1')
     load('k', fetcher)
     await vi.runAllTimersAsync()
@@ -74,6 +79,7 @@ describe('resourceCache', () => {
   })
 
   it('load never throws and lands fetch errors in the snapshot', async () => {
+    retain('k')
     const fetcher = vi.fn(async () => {
       throw new Error('boom')
     })
@@ -114,6 +120,7 @@ describe('resourceCache', () => {
   })
 
   it('invalidate drops the entry and notifies subscribers', async () => {
+    retain('k')
     const fetcher = vi.fn(async () => 'data')
     load('k', fetcher)
     await vi.runAllTimersAsync()
@@ -145,6 +152,8 @@ describe('resourceCache', () => {
   })
 
   it('keeps entries for different keys fully isolated', async () => {
+    retain('agents:/a')
+    retain('agents:/b')
     const fa = vi.fn(async () => 'A')
     const fb = vi.fn(async () => 'B')
     load('agents:/a', fa)
@@ -159,6 +168,9 @@ describe('resourceCache', () => {
   })
 
   it('refreshPrefix refetches every cached key under the prefix and leaves the others alone', async () => {
+    retain('agents:/a')
+    retain('agents:/b')
+    retain('commands:/a')
     const agentsA = vi.fn(async () => 'A')
     const agentsB = vi.fn(async () => 'B')
     const commandsA = vi.fn(async () => 'C')
@@ -181,6 +193,7 @@ describe('resourceCache', () => {
   })
 
   it('refreshPrefix keeps the cached data visible while refetching', async () => {
+    retain('skills:/w')
     const fetcher = vi.fn(async () => 'v1')
     load('skills:/w', fetcher)
     await vi.runAllTimersAsync()
@@ -221,6 +234,7 @@ describe('resourceCache', () => {
   })
 
   it('write-through updates the entry data and notifies subscribers without fetching', async () => {
+    retain('k')
     const fetcher = vi.fn(async () => 'fetched')
     load('k', fetcher)
     await vi.runAllTimersAsync()
@@ -256,5 +270,45 @@ describe('resourceCache', () => {
     res.write('pushed')
     expect(snapshot('ws:key').data).toBe('pushed')
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('evicts an unreferenced entry once its load settles and the grace elapses', async () => {
+    load(
+      'k',
+      vi.fn(async () => 'v1'),
+    )
+    await vi.runAllTimersAsync()
+    expect(snapshot('k').data).toBeUndefined()
+  })
+
+  it('evicts an unreferenced write() payload after the grace period', () => {
+    write('k', 'pushed')
+    expect(snapshot('k').data).toBe('pushed')
+    vi.advanceTimersByTime(GRACE_MS + 1)
+    expect(snapshot('k').data).toBeUndefined()
+  })
+
+  it('keeps retained entries past settle', async () => {
+    retain('k')
+    load(
+      'k',
+      vi.fn(async () => 'v1'),
+    )
+    await vi.runAllTimersAsync()
+    expect(snapshot('k').data).toBe('v1')
+    release('k')
+  })
+
+  it('caps the cache at MAX_ENTRIES, evicting least-recently-active zero-ref keys before the grace timer', async () => {
+    for (let i = 0; i < MAX_ENTRIES + 50; i++) {
+      load(
+        `k${i}`,
+        vi.fn(async () => `v${i}`),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(getCacheSizeForTest()).toBeLessThanOrEqual(MAX_ENTRIES)
+    expect(snapshot(`k${MAX_ENTRIES + 49}`).data).toBe(`v${MAX_ENTRIES + 49}`)
+    expect(snapshot('k0').data).toBeUndefined()
   })
 })

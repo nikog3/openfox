@@ -27,6 +27,7 @@ import { mimeTypeToExtension, isSupportedMimeType } from '../../lib/attachment-u
 import { CHAT_TEXTAREA_ID } from '../../lib/focusChatTextarea'
 import { shouldAutofocus } from '../../lib/device'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
+import { subscribeTicker } from '../../hooks/useTicker'
 import { useScrolledSend } from '../../hooks/useScrolledSend'
 import { useVisualViewport } from '../../hooks/useVisualViewport'
 import { MoreMenu } from './MoreMenu'
@@ -184,8 +185,7 @@ export function ChatInput({
       setSttElapsed(started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0)
     }
     tick()
-    const id = setInterval(tick, 1000)
-    return () => clearInterval(id)
+    return subscribeTicker(1000, tick)
   }, [sttStatus])
   const pauseGeneration = useSessionStore((state) => state.pauseGeneration)
   const resumeGeneration = useSessionStore((state) => state.resumeGeneration)

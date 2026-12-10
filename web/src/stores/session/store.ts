@@ -35,7 +35,9 @@ import {
   updatePaneSession,
   dropPane,
   resolveSessionProjectId,
+  selectPrunablePanes,
 } from './panes'
+import { forgetSessionSounds } from './sounds'
 
 let isSubscribed = false
 let wsUnsubscribe: (() => void) | null = null
@@ -44,6 +46,20 @@ const loadingSessionIds = new Set<string>()
 const loadedSessionIds = new Set<string>()
 const listingSessionsForProject = new Map<string, Promise<void>>()
 let fullSessionListPromise: Promise<void> | null = null
+
+/** Browsing order of panes (oldest first). Drives the LRU pane prune. */
+const paneRecency: string[] = []
+
+function touchPaneRecency(sessionId: string): void {
+  const i = paneRecency.indexOf(sessionId)
+  if (i !== -1) paneRecency.splice(i, 1)
+  paneRecency.push(sessionId)
+}
+
+function forgetPaneRecency(sessionId: string): void {
+  const i = paneRecency.indexOf(sessionId)
+  if (i !== -1) paneRecency.splice(i, 1)
+}
 
 interface SessionLoadData {
   session: Session
@@ -250,6 +266,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     }
 
     loadingSessionIds.add(sessionId)
+    touchPaneRecency(sessionId)
 
     try {
       const current = get()
@@ -362,11 +379,35 @@ export const useSessionStore = create<SessionState>((set, get) => {
         /* empty */
       }
       loadedSessionIds.add(sessionId)
+      prunePanes()
     } catch {
       /* empty */
     } finally {
       loadingSessionIds.delete(sessionId)
     }
+  }
+
+  /**
+   * Bound the pane cache: drop the least-recently-browsed panes that are not
+   * focused, not open in the split view, and not running. Without this, every
+   * session ever browsed keeps a full pane (messages, tool results, stats) in
+   * memory for the life of the tab.
+   */
+  function prunePanes() {
+    const ids = selectPrunablePanes(get(), paneRecency)
+    if (ids.length === 0) return
+    for (const id of ids) {
+      cancelStreamingFlush(id)
+      releaseStreamingBuffer(id)
+      forgetSessionSounds(id)
+      loadedSessionIds.delete(id)
+      forgetPaneRecency(id)
+    }
+    set((s) => {
+      const panes = { ...s.panes }
+      for (const id of ids) delete panes[id]
+      return { panes }
+    })
   }
 
   return {
@@ -571,11 +612,15 @@ export const useSessionStore = create<SessionState>((set, get) => {
     closePane: (sessionId) => {
       cancelStreamingFlush(sessionId)
       releaseStreamingBuffer(sessionId)
+      forgetSessionSounds(sessionId)
+      forgetPaneRecency(sessionId)
+      loadedSessionIds.delete(sessionId)
       set((s) => dropPane(s, sessionId))
       persistSplit()
     },
 
     focusPane: (sessionId) => {
+      touchPaneRecency(sessionId)
       set((s) => {
         if (effectiveFocusedId(s) === sessionId) return s
         const pane = s.panes[sessionId] ?? (s.currentSession?.id === sessionId ? paneFromFlat(s) : null)
@@ -851,8 +896,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const focused = get().focusedSessionId ?? get().currentSession?.id
       if (focused) {
         cancelStreamingFlush(focused)
+        forgetSessionSounds(focused)
+        forgetPaneRecency(focused)
       }
       loadedSessionIds.clear()
+      paneRecency.length = 0
       set((state) => {
         const panes = { ...state.panes }
         if (focused) {

@@ -29,7 +29,9 @@ export function SplitView({ controlOpen = true }: SplitViewProps) {
   // a differently-focused client — only reach this window via a poll.
   useEffect(() => {
     void listHomeSessions()
-    const interval = setInterval(() => void listHomeSessions(), 20_000)
+    const interval = setInterval(() => {
+      if (!document.hidden) void listHomeSessions()
+    }, 20_000)
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') void listHomeSessions()
     }

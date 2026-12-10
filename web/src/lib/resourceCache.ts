@@ -9,13 +9,15 @@
  * object on every call would loop renders forever.
  */
 
-export interface Entry<Data> {
+interface Entry<Data> {
   data: Data | undefined
   loading: boolean
   error: unknown
   fetchedAt: number | null
   promise: Promise<Data | undefined> | null
   refs: number
+  /** Last retain/release/settle/write — LRU key for the hard-cap eviction. */
+  lastActiveAt: number
   /** Last fetcher handed to `load`/`refresh`, so a prefix refresh can replay it. */
   fetcher: (() => Promise<Data>) | null
 }
@@ -46,6 +48,9 @@ type Listener = () => void
 /** How long a zero-ref entry lingers after the last release before eviction. */
 export const GRACE_MS = 30_000
 
+/** Hard ceiling on cached keys; oldest zero-ref entries are dropped beyond it. */
+export const MAX_ENTRIES = 100
+
 const entries = new Map<string, Entry<unknown>>()
 const listeners = new Set<Listener>()
 let version = 0
@@ -61,10 +66,35 @@ function emit(): void {
 function entry<Data>(key: string): Entry<Data> {
   let e = entries.get(key) as Entry<Data> | undefined
   if (!e) {
-    e = { data: undefined, loading: false, error: undefined, fetchedAt: null, promise: null, refs: 0, fetcher: null }
+    e = {
+      data: undefined,
+      loading: false,
+      error: undefined,
+      fetchedAt: null,
+      promise: null,
+      refs: 0,
+      lastActiveAt: Date.now(),
+      fetcher: null,
+    }
     entries.set(key, e as Entry<unknown>)
+    trimToCap()
   }
   return e
+}
+
+/** Drop the least-recently-active zero-ref, idle entries beyond the hard cap. */
+function trimToCap(): void {
+  if (entries.size <= MAX_ENTRIES) return
+  const idle = [...entries.entries()]
+    .filter(([, e]) => e.refs === 0 && !e.promise)
+    .sort((a, b) => a[1].lastActiveAt - b[1].lastActiveAt)
+  let changed = false
+  for (const [k] of idle) {
+    if (entries.size <= MAX_ENTRIES) break
+    entries.delete(k)
+    changed = true
+  }
+  if (changed) emit()
 }
 
 function settle<Data>(key: string, result: { data?: Data; error?: unknown }): void {
@@ -79,7 +109,10 @@ function settle<Data>(key: string, result: { data?: Data; error?: unknown }): vo
   }
   e.loading = false
   e.promise = null
+  e.lastActiveAt = Date.now()
   emit()
+  trimToCap()
+  if (e.refs === 0) scheduleEviction()
 }
 
 function startFetch<Data>(key: string, fetcher: () => Promise<Data>): Promise<Data | undefined> {
@@ -153,13 +186,16 @@ export function refresh<Data>(key: string, fetcher: () => Promise<Data>): Promis
 }
 
 export function retain(key: string): void {
-  entry<unknown>(key).refs++
+  const e = entry<unknown>(key)
+  e.refs++
+  e.lastActiveAt = Date.now()
 }
 
 export function release(key: string): void {
   const e = entries.get(key)
   if (!e) return
   e.refs = Math.max(0, e.refs - 1)
+  e.lastActiveAt = Date.now()
   if (e.refs === 0) scheduleEviction()
 }
 
@@ -212,9 +248,11 @@ export function write<Data>(key: string, data: Data): void {
   e.data = data
   e.error = undefined
   e.fetchedAt = Date.now()
+  e.lastActiveAt = Date.now()
   e.loading = false
   e.promise = null
   emit()
+  if (e.refs === 0) scheduleEviction()
 }
 
 /** Build a resource descriptor so a resolver and its invalidation stay colocated. */
@@ -228,6 +266,11 @@ export function resource<Data, Args extends unknown[]>(opts: ResourceOptions<Dat
     write: (data: Data, ...args: Args) => write(key(...args), data),
     maxAgeMs,
   }
+}
+
+/** Test-only: current number of cached keys. */
+export function getCacheSizeForTest(): number {
+  return entries.size
 }
 
 /** Test-only: wipe the module-level cache, pending timers, and snapshot cache. */

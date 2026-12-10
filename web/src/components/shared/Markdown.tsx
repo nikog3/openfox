@@ -26,7 +26,11 @@ const SKIP_HIGHLIGHT_THRESHOLD = 5000
 // outputs can each weigh hundreds of KB.
 const markdownRenderCache = new Map<string, React.ReactNode>()
 const MARKDOWN_CACHE_MAX = 100
-const MARKDOWN_CACHE_MAX_BYTES = 20 * 1024 * 1024
+// Byte budgets tuned for the RAM target: total render-cache worst case 8 MB
+// (was 20), streaming prefix + preprocess 4 MB each (were 8) — combined cap
+// ~16 MB. Long streaming messages rely on the prefix cache; if misses spike
+// (getStreamingPrefixPreprocessMissesForTest), raise these, do not guess.
+const MARKDOWN_CACHE_MAX_BYTES = 8 * 1024 * 1024
 let markdownCacheMaxBytes = MARKDOWN_CACHE_MAX_BYTES
 let markdownCacheBytes = 0
 
@@ -60,7 +64,7 @@ function cacheMarkdown(key: string, node: React.ReactNode): React.ReactNode {
 // reference stays stable across frames, so React reuses the prefix DOM.
 const streamingPrefixCache = new Map<string, React.ReactNode>()
 const STREAMING_PREFIX_MAX = 64
-const STREAMING_PREFIX_MAX_BYTES = 8 * 1024 * 1024
+const STREAMING_PREFIX_MAX_BYTES = 4 * 1024 * 1024
 let streamingPrefixBytes = 0
 
 function cacheStreamingPrefix(key: string, node: React.ReactNode): React.ReactNode {
@@ -81,7 +85,7 @@ function cacheStreamingPrefix(key: string, node: React.ReactNode): React.ReactNo
 // re-preprocessed on each flush, then the two parts are re-joined.
 const streamingPrefixPreprocessCache = new Map<string, string>()
 const STREAMING_PREFIX_PREPROCESS_MAX = 64
-const STREAMING_PREFIX_PREPROCESS_MAX_BYTES = 8 * 1024 * 1024
+const STREAMING_PREFIX_PREPROCESS_MAX_BYTES = 4 * 1024 * 1024
 let streamingPrefixPreprocessBytes = 0
 let streamingPrefixPreprocessMisses = 0
 

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { useT } from '../../hooks/useT'
 import { usePageVisible } from '../../hooks/usePageVisible'
+import { subscribeTicker } from '../../hooks/useTicker'
 import { formatTime, formatTokens } from '../../lib/format-stats'
 import { estimatePrefill } from '../../lib/prefill-estimate'
 import { InfoIcon } from '../shared/icons'
@@ -47,8 +48,7 @@ export const PrefillIndicator = memo(function PrefillIndicator({
 
   useEffect(() => {
     if (!visible) return
-    const timer = setInterval(() => setNow(Date.now()), 250)
-    return () => clearInterval(timer)
+    return subscribeTicker(250, () => setNow(Date.now()))
   }, [visible])
 
   useEffect(() => {

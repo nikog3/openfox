@@ -12,6 +12,7 @@ import { getLocale } from '@shared/i18n/index.js'
 import { useT } from '../../hooks/useT'
 import { shouldAutofocus } from '../../lib/device'
 import { REASONING_EFFORT_VALUES } from '../../lib/model-value'
+import { setIntervalWhenVisible } from '../../lib/interval'
 import { isSmallContext } from '../../lib/context-warning'
 import {
   groupModeFamilies,
@@ -1085,10 +1086,10 @@ export function ProviderModal({
     }
 
     void checkConnection()
-    const interval = window.setInterval(() => void checkConnection(), 1500)
+    const stop = setIntervalWhenVisible(() => void checkConnection(), 1500)
     return () => {
       cancelled = true
-      window.clearInterval(interval)
+      stop()
     }
   }, [deviceChallenge, draftProviderId, editProvider?.id])
 

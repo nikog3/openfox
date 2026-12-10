@@ -5,6 +5,11 @@ import type { SessionState } from './types'
 
 const lastSeenPhase = new Map<string, string>()
 
+/** Drop a session's remembered phase so closed panes do not accumulate keys. */
+export function forgetSessionSounds(sessionId: string): void {
+  lastSeenPhase.delete(sessionId)
+}
+
 export function resolveAgentType(state: SessionState, sessionId?: string): AgentType | undefined {
   const session = sessionId === state.currentSession?.id ? state.currentSession : null
   const summary = state.sessions.find((s) => s.id === sessionId)

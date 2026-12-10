@@ -3,6 +3,7 @@ import type { MouseEvent } from 'react'
 import { getLocale } from '@shared/i18n/index.js'
 import { useShallow } from 'zustand/react/shallow'
 import { useSessionStore } from '../../stores/session'
+import { setIntervalWhenVisible } from '../../lib/interval'
 import { buildAggregateGenerationSeries } from '../../lib/split-stats'
 import { useT } from '../../hooks/useT'
 import type { Message } from '@shared/types.js'
@@ -64,10 +65,7 @@ export function AggregateStats() {
   const chartRef = useRef<HTMLDivElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [])
+  useEffect(() => setIntervalWhenVisible(() => setNow(Date.now()), 60_000), [])
 
   useEffect(() => {
     const chartEl = chartRef.current

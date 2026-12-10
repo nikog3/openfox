@@ -23,6 +23,7 @@ import { parseModelValue } from '../../lib/model-value'
 import { shouldGateEffortChange, resolveDisplayEffort } from '../../lib/effort-gate'
 import { useEffortChangeGate } from '../plan/EffortChangeGate'
 import { useT } from '../../hooks/useT'
+import { setIntervalWhenVisible } from '../../lib/interval'
 import { useSetting } from '../../hooks/useSetting'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { SETTINGS_KEYS, setSetting } from '../../lib/resources'
@@ -402,10 +403,10 @@ export function ProviderSelector() {
     }
 
     void checkConnection()
-    const interval = window.setInterval(() => void checkConnection(), 2000)
+    const stop = setIntervalWhenVisible(() => void checkConnection(), 2000)
     return () => {
       cancelled = true
-      window.clearInterval(interval)
+      stop()
     }
   }, [deviceChallenge])
 

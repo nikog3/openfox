@@ -412,3 +412,25 @@ describe('useAutoScroll', () => {
     expect(result.current.isAutoScrollActive).toBe(false)
   })
 })
+
+describe('streaming follow', () => {
+  it('pins to bottom on childList insertions and textContent replacements', async () => {
+    const { el, metrics, result } = setup()
+    await flushRaf()
+    const p = document.createElement('p')
+    p.textContent = 'chunk 1'
+    el.appendChild(p)
+    metrics.scrollHeight += 100
+    await flushRaf()
+    expect(result.current.isAutoScrollActive).toBe(true)
+    expect(el.scrollTop).toBe(metrics.scrollHeight - metrics.offsetHeight)
+
+    // React updates a single text child via firstChild.nodeValue (a
+    // characterData mutation); assigning parent.textContent replaces the text
+    // node (a childList mutation). Both must keep the feed pinned to bottom.
+    p.textContent = 'chunk 1 chunk 2 chunk 3'
+    metrics.scrollHeight += 200
+    await flushRaf()
+    expect(el.scrollTop).toBe(metrics.scrollHeight - metrics.offsetHeight)
+  })
+})

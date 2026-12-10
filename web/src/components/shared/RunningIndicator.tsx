@@ -4,6 +4,7 @@ import { projectFromSessionStore, statusLabel, type SessionStatusState } from '.
 import { formatTimeSince } from '../../lib/format-date'
 import { useT } from '../../hooks/useT'
 import { usePageVisible } from '../../hooks/usePageVisible'
+import { subscribeTicker } from '../../hooks/useTicker'
 
 /**
  * Session status indicator shown at the bottom of the chat.
@@ -45,8 +46,7 @@ export function RunningIndicator() {
   useEffect(() => {
     if (!timerActive) return
     setNow(Date.now())
-    const interval = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(interval)
+    return subscribeTicker(1000, () => setNow(Date.now()))
   }, [timerActive])
 
   if (state === null) return null

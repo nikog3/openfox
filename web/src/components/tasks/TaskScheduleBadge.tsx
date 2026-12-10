@@ -3,6 +3,7 @@ import { type Translation } from '@shared/i18n/index.js'
 import type { TaskSchedule } from '@shared/types.js'
 import { useT } from '../../hooks/useT'
 import { formatCountdown, weekdayLabel, monthLabel } from '../../lib/schedule-format'
+import { setIntervalWhenVisible } from '../../lib/interval'
 import { ClockIcon } from '../shared/icons'
 
 interface TaskScheduleBadgeProps {
@@ -64,10 +65,7 @@ function recurrenceLabel(
 export function TaskScheduleBadge({ schedule }: TaskScheduleBadgeProps) {
   const t = useT()
   const [, setTick] = useState(0)
-  useEffect(() => {
-    const id = setInterval(() => setTick((n) => n + 1), 30_000)
-    return () => clearInterval(id)
-  }, [])
+  useEffect(() => setIntervalWhenVisible(() => setTick((n) => n + 1), 30_000), [])
 
   const nextRunAt = schedule.type === 'once' ? schedule.runAt : schedule.nextRunAt
   const remainingMs = new Date(nextRunAt).getTime() - Date.now()

@@ -163,11 +163,20 @@ export const useAutoScroll = (
       }
     }
 
+    // Coalesce bursts of mutations into ONE rAF: during streaming the feed
+    // mutates many times per frame; each burst follows the bottom once.
+    let rafId: number | null = null
     const observer = new MutationObserver(() => {
-      if (!is_active.current) return
-      requestAnimationFrame(scroll_to_bottom)
+      if (!is_active.current || rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        scroll_to_bottom()
+      })
     })
 
+    // Safety net for growth with no DOM mutation (image/font load, layout
+    // reflow). characterData is required: React updates a single text child
+    // via firstChild.nodeValue, which is a characterData mutation.
     const interval = setInterval(() => {
       if (!is_active.current || document.hidden) return
       scroll_to_bottom()
@@ -193,6 +202,7 @@ export const useAutoScroll = (
       scroller.removeEventListener('keydown', onKeyDown)
       observer.disconnect()
       clearInterval(interval)
+      if (rafId !== null) cancelAnimationFrame(rafId)
     }
   }, [session?.id, getEffectiveScroller, scroll_to_bottom, setActive, disableAutoscroll])
 

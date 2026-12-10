@@ -3268,3 +3268,27 @@ describe('connect session-list refresh', () => {
     expect(urls.some((url) => url === '/api/sessions')).toBe(false)
   })
 })
+
+describe('pane cache (LRU prune)', () => {
+  it('bounds the pane map when browsing many sessions', async () => {
+    const useSessionStore = await loadSessionStore()
+    for (let i = 1; i <= 20; i++) {
+      await useSessionStore.getState().loadSession(`s${i}`)
+    }
+    const panes = useSessionStore.getState().panes
+    expect(Object.keys(panes).length).toBeLessThanOrEqual(5)
+    expect(panes['s20']).toBeDefined()
+    expect(panes['s1']).toBeUndefined()
+  })
+
+  it('keeps split-open and running panes while pruning', async () => {
+    const useSessionStore = await loadSessionStore()
+    useSessionStore.setState({ openSessionIds: ['s1'] })
+    for (let i = 1; i <= 20; i++) {
+      await useSessionStore.getState().loadSession(`s${i}`)
+    }
+    const state = useSessionStore.getState()
+    expect(state.panes['s1']).toBeDefined()
+    expect(Object.keys(state.panes).length).toBeLessThanOrEqual(6)
+  })
+})

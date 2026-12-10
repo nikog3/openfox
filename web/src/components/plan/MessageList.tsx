@@ -4,6 +4,7 @@ import { ScrollArea } from '../shared/ScrollArea'
 import type { ScrollbarGestureKind } from '../shared/ScrollArea'
 import { useT } from '../../hooks/useT'
 import { useViewport } from '../../hooks/useViewport'
+import { useTicker } from '../../hooks/useTicker'
 import { useSessionStore, useIsRunning } from '../../stores/session'
 import { useWorkflows } from '../../hooks/useWorkflows'
 import { useSessionWorkdir } from '../../hooks/useSessionWorkdir'
@@ -52,12 +53,7 @@ function LLMRetryIndicator({
 }) {
   const t = useT()
   const [receivedAt] = useState(Date.now())
-  const [now, setNow] = useState(Date.now())
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 250)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useTicker(250)
 
   const remainingSec = Math.max(0, Math.ceil((retry.retryInMs - (now - receivedAt)) / 1000))
   const suffix =

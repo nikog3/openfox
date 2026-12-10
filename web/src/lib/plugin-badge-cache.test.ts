@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { clearBadgeCache, fetchBadgeValue, readBadgeCache } from './plugin-badge-cache'
+import { clearBadgeCache, fetchBadgeValue, getBadgeCacheSizeForTest, readBadgeCache } from './plugin-badge-cache'
 
 describe('plugin badge cache', () => {
   it('dedupes concurrent fetches for the same key', async () => {
@@ -33,5 +33,14 @@ describe('plugin badge cache', () => {
     await expect(fetchBadgeValue('demo:quota:s3', fetcher)).rejects.toThrow('boom')
     await expect(fetchBadgeValue('demo:quota:s3', fetcher)).resolves.toBe('ok')
     expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('deletes successful entries from the map once their TTL elapses', async () => {
+    clearBadgeCache()
+    const fetcher = vi.fn().mockResolvedValue(1)
+    await fetchBadgeValue('demo:quota:s4', fetcher, 30)
+    expect(getBadgeCacheSizeForTest()).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(getBadgeCacheSizeForTest()).toBe(0)
   })
 })

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { branchResource } from '../lib/resources'
+import { setIntervalWhenVisible } from '../lib/interval'
 import { useResource } from './useResource'
 
 /**
@@ -11,10 +12,7 @@ export function useCurrentBranch(workdir?: string) {
 
   useEffect(() => {
     if (!workdir) return
-    const pollTimer = setInterval(() => {
-      void refresh()
-    }, 3000)
-    return () => clearInterval(pollTimer)
+    return setIntervalWhenVisible(() => void refresh(), 3000)
   }, [workdir, refresh])
 
   return {

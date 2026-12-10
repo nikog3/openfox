@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { authFetch } from '../lib/api'
 import { configResource, providersResource, providerModelsResource, readProviders } from '../lib/resources'
+import { setIntervalWhenVisible } from '../lib/interval'
 import type { ModelConfig } from '@shared/types.js'
 import type { PluginModelMetadataView } from '@shared/plugin.js'
 
@@ -85,7 +86,7 @@ interface ConfigState {
   loading: boolean
   activating: boolean
   error: string | null
-  autoRefreshInterval: ReturnType<typeof setInterval> | null
+  autoRefreshInterval: (() => void) | null
 
   // Mutations delegating to the resource cache so all subscribers converge.
   fetchConfig: () => Promise<void>
@@ -199,17 +200,15 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
     const { autoRefreshInterval, refreshModel } = get()
     if (autoRefreshInterval) return
 
-    const interval = setInterval(() => {
-      refreshModel()
-    }, AUTO_REFRESH_INTERVAL_MS)
+    const stop = setIntervalWhenVisible(() => refreshModel(), AUTO_REFRESH_INTERVAL_MS)
 
-    set({ autoRefreshInterval: interval })
+    set({ autoRefreshInterval: stop })
   },
 
   stopAutoRefresh: () => {
     const { autoRefreshInterval } = get()
     if (autoRefreshInterval) {
-      clearInterval(autoRefreshInterval)
+      autoRefreshInterval()
       set({ autoRefreshInterval: null })
     }
   },

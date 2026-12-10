@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { useT } from '../../hooks/useT'
 import { usePageVisible } from '../../hooks/usePageVisible'
+import { subscribeTicker } from '../../hooks/useTicker'
 import { formatTime } from '../../lib/format-stats'
 
 interface ThinkingTimingEntry {
@@ -73,8 +74,7 @@ export const ThinkingSummary = memo(function ThinkingSummary({
       // No ticking while the page is hidden; catch up as soon as it is shown.
       if (!visible) return
       setNow(Date.now())
-      const timer = setInterval(() => setNow(Date.now()), fastTicking ? 100 : 1000)
-      return () => clearInterval(timer)
+      return subscribeTicker(fastTicking ? 100 : 1000, () => setNow(Date.now()))
     }
     setClientDuration(latchThinkingEnd(messageId))
   }, [messageId, isStreaming, thinkingFinished, thinkingDuration, fastTicking, visible])
